@@ -12,6 +12,7 @@ struct SignatureManagerView: View {
     @State private var showingNewSheet = false
     @State private var renamingAsset: SignatureAsset?
     @State private var renameText = ""
+    @State private var deletingAsset: SignatureAsset?
 
     var body: some View {
         Group {
@@ -36,18 +37,18 @@ struct SignatureManagerView: View {
                                     Label("Rename", systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
-                                    modelContext.delete(signature)
-                                    AppAnalytics.feature(.signatureManager, [.option: "delete"])
+                                    deletingAsset = signature
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
                             }
                     }
                     .onDelete { offsets in
-                        for index in offsets {
-                            modelContext.delete(signatures[index])
+                        // Ask first: a swipe is too easy to do by accident
+                        // for something that has to be redrawn by hand.
+                        if let index = offsets.first, signatures.indices.contains(index) {
+                            deletingAsset = signatures[index]
                         }
-                        AppAnalytics.feature(.signatureManager, [.option: "delete"])
                     }
                 }
             }
@@ -68,6 +69,25 @@ struct SignatureManagerView: View {
             // looking at saved signatures on this screen, so "+" should
             // land directly on the creation form.
             SignatureSheet(onSelect: { _ in }, forceCreation: true)
+        }
+        .confirmationDialog(
+            "Delete this signature?",
+            isPresented: Binding(
+                get: { deletingAsset != nil },
+                set: { if !$0 { deletingAsset = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Signature", role: .destructive) {
+                if let asset = deletingAsset {
+                    modelContext.delete(asset)
+                    AppAnalytics.feature(.signatureManager, [.option: "delete"])
+                }
+                deletingAsset = nil
+            }
+            Button("Cancel", role: .cancel) { deletingAsset = nil }
+        } message: {
+            Text("Documents you have already signed keep their signature. This can't be undone.")
         }
         .alert(
             "Rename Signature",

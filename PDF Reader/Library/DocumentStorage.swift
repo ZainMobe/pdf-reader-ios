@@ -158,22 +158,41 @@ enum DocumentStorage {
             pageCount: pageCount
         )
 
-        // Index the document's embedded text so it's searchable from the
-        // Library on the next pass. Scanned PDFs already populate `ocrText`
-        // via the OCR pipeline; this covers imported PDFs that already
-        // carry their own text layer.
-        if let body = pdfDocument?.string,
-           !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            document.ocrText = body
-        }
-
-        // Snapshot a first-page thumbnail into the model. Lets the Library
-        // render offline and stay correct even after the PDF gets evicted to
-        // an iCloud placeholder later.
-        document.thumbnailData = ThumbnailGenerator.persistableThumbnailData(at: destinationURL)
-
         context.insert(document)
+        indexInBackground(document)
         return document
+    }
+
+    /// Fills in a new document's searchable text and persisted first-page
+    /// thumbnail on a background thread.
+    ///
+    /// Both used to run inline during import. `PDFDocument.string` walks every
+    /// page, so adding a 300-page book blocked the main thread for the best
+    /// part of a second or more (the red hang indicator in the QA recording).
+    /// Scanned PDFs already carry `ocrText` from the OCR pipeline and are
+    /// left alone.
+    static func indexInBackground(_ document: Document) {
+        let url = document.fileURL
+        let id = document.id
+        Task {
+            let result = await Task.detached(priority: .utility) { () -> (text: String?, thumbnail: Data?) in
+                var text: String?
+                if let pdf = PDFDocument.opened(at: url), !pdf.isLocked, let body = pdf.string,
+                   !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    text = body
+                }
+                return (text, ThumbnailGenerator.persistableThumbnailData(at: url))
+            }.value
+            // The document may have been deleted while this was running.
+            guard document.modelContext != nil, !document.isDeleted else { return }
+            if document.ocrText == nil, let text = result.text {
+                document.ocrText = text
+            }
+            if let thumbnail = result.thumbnail {
+                document.thumbnailData = thumbnail
+                ThumbnailCache.shared.invalidate(id)
+            }
+        }
     }
 
     /// Forces iCloud to materialize the file at `url` if it's only a

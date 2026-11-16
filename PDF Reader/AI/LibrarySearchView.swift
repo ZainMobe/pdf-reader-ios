@@ -319,11 +319,15 @@ private struct CitedText: View {
     private var attributed: AttributedString {
         var result = AttributedString()
         let pattern = try? NSRegularExpression(pattern: #"\[(\d{1,2})\]"#)
+        // The answer arrives as Markdown. Headings and bullets are tidied
+        // first, then each stretch between citations is rendered inline, so
+        // "**INV-10482**" shows as bold instead of with its asterisks.
+        let text = MarkdownText.flattened(self.text)
         let ns = text as NSString
         var last = 0
         for match in pattern?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? [] {
             if match.range.location > last {
-                result += AttributedString(ns.substring(with: NSRange(location: last, length: match.range.location - last)))
+                result += MarkdownText.inline(ns.substring(with: NSRange(location: last, length: match.range.location - last)))
             }
             let number = ns.substring(with: match.range(at: 1))
             var chip = AttributedString(" \(number) ")
@@ -335,7 +339,7 @@ private struct CitedText: View {
             last = match.range.location + match.range.length
         }
         if last < ns.length {
-            result += AttributedString(ns.substring(from: last))
+            result += MarkdownText.inline(ns.substring(from: last))
         }
         return result
     }

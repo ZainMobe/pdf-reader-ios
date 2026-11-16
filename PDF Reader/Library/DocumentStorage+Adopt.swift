@@ -42,12 +42,9 @@ extension DocumentStorage {
             fileSize: fileSize,
             pageCount: pdfDocument?.pageCount ?? 0
         )
-        if let body = pdfDocument?.string,
-           !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            document.ocrText = body
-        }
-        document.thumbnailData = ThumbnailGenerator.persistableThumbnailData(at: destinationURL)
         context.insert(document)
+        // Text indexing and the thumbnail are filled in off the main thread.
+        indexInBackground(document)
         return document
     }
 

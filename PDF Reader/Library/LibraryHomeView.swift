@@ -30,6 +30,9 @@ struct LibraryHomeView: View {
     @State private var renameText = ""
     @State private var newTagDocument: Document?
     @State private var newTagName = ""
+    /// Document waiting to be moved into a folder that is about to be created.
+    @State private var newFolderDocument: Document?
+    @State private var newFolderName = ""
     @State private var showingPaywall = false
     @State private var path = NavigationPath()
     @State private var showingAskLibrary = false
@@ -251,6 +254,48 @@ struct LibraryHomeView: View {
                     }
                     renamingDoc = nil
                 }
+                // An empty title used to close the alert and change nothing,
+                // which looked as if the rename had worked.
+                .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: {
+                Text("Enter a new title for this document.")
+            }
+            .alert(
+                "New Folder",
+                isPresented: Binding(
+                    get: { newFolderDocument != nil },
+                    set: { if !$0 { newFolderDocument = nil; newFolderName = "" } }
+                )
+            ) {
+                TextField("Folder name", text: $newFolderName)
+                Button("Cancel", role: .cancel) {
+                    newFolderDocument = nil
+                    newFolderName = ""
+                }
+                Button("Create and Move") {
+                    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let doc = newFolderDocument, !trimmed.isEmpty {
+                        // A name that is already taken moves the document into
+                        // that folder instead of creating a second one.
+                        if let existing = folders.first(where: {
+                            $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                                .caseInsensitiveCompare(trimmed) == .orderedSame
+                        }) {
+                            doc.folder = existing
+                            AppAnalytics.libraryAction(.moveToFolder, [.option: "folder"])
+                        } else {
+                            let folder = Folder(name: trimmed)
+                            modelContext.insert(folder)
+                            doc.folder = folder
+                            AppAnalytics.libraryAction(.moveToFolder, [.option: "new_folder"])
+                        }
+                    }
+                    newFolderDocument = nil
+                    newFolderName = ""
+                }
+                .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: {
+                Text("\u{201C}\(newFolderDocument?.title ?? "")\u{201D} will be moved into it. If a folder with this name already exists, that folder is used.")
             }
             .alert(
                 "New Tag",
@@ -594,6 +639,15 @@ struct LibraryHomeView: View {
                     }
                 }
             }
+            // Folders could only be created from Manage Folders, so with none
+            // yet this menu offered nothing but "(No folder)".
+            Divider()
+            Button {
+                newFolderName = ""
+                newFolderDocument = doc
+            } label: {
+                Label("New Folder…", systemImage: "folder.badge.plus")
+            }
         } label: {
             Label("Move to Folder", systemImage: "folder")
         }
@@ -628,7 +682,7 @@ struct LibraryHomeView: View {
         } label: {
             Label("Rename", systemImage: "pencil")
         }
-        ShareLink(item: doc.fileURL) {
+        ShareLink(item: doc.shareItem, preview: doc.sharePreview) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
 
@@ -783,7 +837,7 @@ private struct DocumentCard: View {
                     TagRow(tags: tags, limit: 3)
                 }
                 HStack(spacing: DesignSystem.Spacing.xs) {
-                    Text("\(document.pageCount) pages")
+                    Text(document.pageCountLabel)
                     if document.ocrText != nil {
                         Text("·")
                         Image(systemName: "text.viewfinder")
@@ -826,7 +880,7 @@ private struct DocumentListRow: View {
                     }
                 }
                 HStack(spacing: DesignSystem.Spacing.xs) {
-                    Text("\(document.pageCount) pages")
+                    Text(document.pageCountLabel)
                     if document.ocrText != nil {
                         Text("·")
                         Image(systemName: "text.viewfinder")

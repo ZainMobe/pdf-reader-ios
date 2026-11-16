@@ -20,12 +20,7 @@ struct ExtractSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: DesignSystem.Spacing.xs) {
-                        Image(systemName: "sparkles")
-                        Text(AIEngine.availability().backend?.displayName ?? "On-device")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    AIBackendChip()
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if case .done(let data) = extractor.state {

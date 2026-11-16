@@ -15,7 +15,6 @@ struct ToolSuccessView: View {
 
     @State private var checkmarkScale: CGFloat = 0.3
     @State private var checkmarkOpacity: Double = 0
-    @State private var contentOpacity: Double = 0
 
     var body: some View {
         ScrollView {
@@ -32,7 +31,6 @@ struct ToolSuccessView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                .opacity(contentOpacity)
                 .padding(.horizontal, DesignSystem.Spacing.l)
 
                 VStack(spacing: DesignSystem.Spacing.m) {
@@ -40,7 +38,6 @@ struct ToolSuccessView: View {
                         documentCard(doc)
                     }
                 }
-                .opacity(contentOpacity)
                 .padding(.horizontal, DesignSystem.Spacing.l)
 
                 Button {
@@ -53,7 +50,6 @@ struct ToolSuccessView: View {
                         .padding(.vertical, DesignSystem.Spacing.m)
                 }
                 .compatGlassButtonStyle(prominent: true)
-                .opacity(contentOpacity)
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.bottom, DesignSystem.Spacing.xl)
             }
@@ -65,12 +61,13 @@ struct ToolSuccessView: View {
             if let feature = result.meteredFeature {
                 EntitlementStore.shared.recordUse(feature)
             }
+            // Only the checkmark animates in. The summary and file cards used
+            // to fade up from zero opacity as well, and when that animation
+            // was interrupted (the sheet swapping its content mid-transition)
+            // the whole screen stayed half transparent with no file card.
             withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
                 checkmarkScale = 1.0
                 checkmarkOpacity = 1.0
-            }
-            withAnimation(.easeOut(duration: 0.4).delay(0.15)) {
-                contentOpacity = 1.0
             }
         }
         .trackScreen(.toolSuccess)
@@ -110,47 +107,66 @@ struct ToolSuccessView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
-                Text("\(doc.pageCount) \(doc.pageCount == 1 ? "page" : "pages") · \(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))")
+                    .truncationMode(.middle)
+                Text("\(doc.pageCountLabel) · \(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             // Every converter ends with a way to get the file out, not just
             // into the Library.
-            ShareLink(item: doc.fileURL) {
+            ShareLink(item: doc.shareItem, preview: doc.sharePreview) {
                 Image(systemName: "square.and.arrow.up")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, DesignSystem.Spacing.s)
                     .padding(.vertical, DesignSystem.Spacing.s)
             }
             .compatGlassButtonStyle()
+            .layoutPriority(1)
             .accessibilityLabel("Share \(doc.title)")
 
             Button {
                 Haptics.impact(.light)
                 let id = doc.id
                 AppAnalytics.log(.exportShared, [.destination: "open_result"])
+                let multiWindow = supportsMultipleScenes
+                let open = openWindow
                 onDone()
                 // Route through the Library so this works on iPhone too
                 // (openWindow needs multi-scene support, iPad/Mac only).
-                DispatchQueue.main.async {
-                    if supportsMultipleScenes {
-                        openWindow(value: id)
+                //
+                // Wait for the tool sheet to finish dismissing first. Pushing
+                // the reader while the sheet was still animating away, on a
+                // tab that was not on screen yet, is one way the reader ended
+                // up showing an empty page view.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if multiWindow {
+                        open(value: id)
                     } else {
                         IncomingFileRouter.shared.pendingOpenSource = .toolsTab
-                        IncomingFileRouter.shared.documentToOpen = id
                         IncomingFileRouter.shared.libraryRequestToken &+= 1
+                        // Give the tab switch a frame before the push.
+                        try? await Task.sleep(for: .milliseconds(120))
+                        IncomingFileRouter.shared.documentToOpen = id
                     }
                 }
             } label: {
                 Text("Open")
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignSystem.Spacing.m)
                     .padding(.vertical, DesignSystem.Spacing.s)
             }
             .compatGlassButtonStyle()
+            // The title gives way before the buttons do, so a long file name
+            // can never squeeze "Open" onto two lines.
+            .layoutPriority(1)
         }
         .padding(DesignSystem.Spacing.m)
         .background(

@@ -47,7 +47,12 @@ extension PDFOperations {
         let newID = UUID()
         let filename = "\(newID.uuidString).pdf"
         let url = DocumentStorage.pdfStorageDirectory.appending(path: filename)
-        guard pdf.write(to: url, withOptions: options) else { throw ProtectError.writeFailed }
+        // Through a scratch file, so the Library never holds a half-written PDF.
+        do {
+            try write(pdf, to: url, options: options)
+        } catch {
+            throw ProtectError.writeFailed
+        }
 
         // Verify the file really is locked before touching the original.
         guard let check = PDFDocument(url: url), check.isLocked else {

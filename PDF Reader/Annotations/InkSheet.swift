@@ -42,7 +42,10 @@ struct InkSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        canvasView.resignFirstResponder()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     // PencilKit's tool picker owns pens, pressure, colours,
@@ -90,7 +93,18 @@ struct InkSheet: View {
             dismiss()
             return
         }
-        let image = canvasView.drawing.image(from: canvasView.bounds, scale: 3.0)
+        // Render with light-mode traits. PencilKit adapts ink to the current
+        // appearance, so in Dark Mode a black stroke was exported as white:
+        // stamped onto a white page it showed up as a pale smear.
+        var image = UIImage()
+        let bounds = canvasView.bounds
+        let drawing = canvasView.drawing
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = drawing.image(from: bounds, scale: 3.0)
+        }
+        // Let go of the tool picker before the sheet animates away, so no
+        // part of it is left drawn over the Reader's toolbar.
+        canvasView.resignFirstResponder()
         onCommit(image)
         dismiss()
     }
@@ -114,9 +128,15 @@ private struct InkCanvasView: UIViewRepresentable {
         canvasView.drawingPolicy = .default
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
-        canvasView.tool = PKInkingTool(.pen, color: UIColor.label, width: 3)
+        // The canvas sits on a rendered page, which is white in every
+        // appearance. Pin it to light so strokes look on screen the way they
+        // will be stamped, and start with black ink rather than `.label`
+        // (white in Dark Mode).
+        canvasView.overrideUserInterfaceStyle = .light
+        canvasView.tool = PKInkingTool(.pen, color: .black, width: 3)
 
         let picker = PKToolPicker()
+        picker.colorUserInterfaceStyle = .light
         picker.setVisible(true, forFirstResponder: canvasView)
         picker.addObserver(canvasView)
         context.coordinator.picker = picker

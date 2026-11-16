@@ -11,6 +11,7 @@ struct NewBlankPDFView: View {
     @State private var pageSize: PDFOperations.PageSize = .letter
     @State private var error: String?
     @State private var success: ToolSuccessResult?
+    @State private var isCreating = false
 
     var body: some View {
         NavigationStack {
@@ -57,7 +58,7 @@ struct NewBlankPDFView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Create") { create() }
                         .compatGlassButtonStyle(prominent: true)
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreating)
                 }
             }
             .alert(
@@ -74,13 +75,23 @@ struct NewBlankPDFView: View {
     }
 
     private func create() {
+        guard !isCreating else { return }
+        isCreating = true
+        Task {
+            defer { isCreating = false }
+            await createBlank()
+        }
+    }
+
+    private func createBlank() async {
         do {
-            let blank = try PDFOperations.createBlank(
+            let blank = try await PDFOperations.createBlank(
                 pageCount: pageCount,
                 pageSize: pageSize,
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                 in: modelContext
             )
+            try? modelContext.save()
             AppAnalytics.toolCompleted(.newBlank, pageCount: blank.pageCount, [.option: pageSize.displayName])
             success = ToolSuccessResult(
                 title: "Blank PDF Created",

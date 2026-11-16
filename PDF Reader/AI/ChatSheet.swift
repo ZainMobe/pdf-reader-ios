@@ -125,9 +125,12 @@ struct ChatSheet: View {
             Image(systemName: "sparkles")
                 .imageScale(.small)
             Text(AIEngine.availability().backend?.displayName ?? "On-device")
+                .lineLimit(1)
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
+        // Keeps the label on one line when the bar is short of room.
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var errorBinding: Binding<Bool> {

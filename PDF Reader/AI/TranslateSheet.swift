@@ -10,11 +10,16 @@ struct TranslateSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var translator = DocumentTranslator()
+    /// The language used last time, offered as the default next time.
+    @AppStorage("ai.translate.lastLanguage") private var lastLanguageRaw = ""
     @State private var selectedLanguage: TranslationLanguage = .spanish
-    @State private var languagePickerOpen = false
     @State private var savedDocumentTitle: String?
-    @State private var didStartInitial = false
+    /// False until the user has picked a language and pressed Translate.
+    /// Nothing is sent anywhere before that.
+    @State private var hasStarted = false
+    @State private var didRestoreLanguage = false
     @State private var showingDiscardConfirm = false
+    @State private var showingChangeLanguageConfirm = false
 
     /// True while there is work or a result that dismissing would throw away.
     private var hasUnsavedWork: Bool {
@@ -30,21 +35,23 @@ struct TranslateSheet: View {
             ZStack {
                 backgroundGradient
                 VStack(spacing: 0) {
-                    languageBar
-                    content
+                    if hasStarted {
+                        languageBar
+                        content
+                    } else {
+                        languageChooser
+                    }
                 }
             }
             .navigationTitle("Translate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .task {
-                if !didStartInitial {
-                    didStartInitial = true
-                    translator.translate(document, to: selectedLanguage)
+            .onAppear {
+                guard !didRestoreLanguage else { return }
+                didRestoreLanguage = true
+                if let last = TranslationLanguage(rawValue: lastLanguageRaw) {
+                    selectedLanguage = last
                 }
-            }
-            .onChange(of: selectedLanguage) { _, newLanguage in
-                translator.translate(document, to: newLanguage)
             }
             .onDisappear {
                 if savedDocumentTitle == nil {
@@ -64,6 +71,16 @@ struct TranslateSheet: View {
             } message: {
                 Text("The translated PDF hasn't been saved to your Library.")
             }
+            .confirmationDialog(
+                "Choose a different language?",
+                isPresented: $showingChangeLanguageConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Stop and Choose Language", role: .destructive) { returnToLanguageChooser() }
+                Button("Keep Working", role: .cancel) {}
+            } message: {
+                Text("The current \(selectedLanguage.displayName) translation will be discarded.")
+            }
         }
         .trackScreen(.aiTranslate)
     }
@@ -71,12 +88,7 @@ struct TranslateSheet: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            HStack(spacing: DesignSystem.Spacing.xs) {
-                Image(systemName: "sparkles")
-                Text(AIEngine.availability().backend?.displayName ?? "On-device")
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
+            AIBackendChip()
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Done") {
@@ -100,45 +112,93 @@ struct TranslateSheet: View {
 
     // MARK: - Language picker
 
+    /// First step: pick the target language, then start. The sheet used to
+    /// begin translating into Spanish the moment it opened, so anyone who
+    /// wanted another language had to discard a translation first.
+    private var languageChooser: some View {
+        VStack(spacing: 0) {
+            List {
+                Section {
+                    ForEach(TranslationLanguage.allCases) { language in
+                        Button {
+                            Haptics.selection()
+                            selectedLanguage = language
+                        } label: {
+                            HStack(spacing: DesignSystem.Spacing.m) {
+                                Text(language.flag)
+                                Text(language.displayName)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if language == selectedLanguage {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(language == selectedLanguage ? .isSelected : [])
+                    }
+                } header: {
+                    Text("Translate \u{201C}\(document.title)\u{201D} into")
+                } footer: {
+                    Text("A translated copy is created for you to review. Your original document is not changed.")
+                }
+            }
+            .scrollContentBackground(.hidden)
+
+            Button {
+                startTranslation()
+            } label: {
+                Label("Translate to \(selectedLanguage.displayName)", systemImage: "character.bubble")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, DesignSystem.Spacing.s)
+            }
+            .compatGlassButtonStyle(prominent: true)
+            .padding(DesignSystem.Spacing.l)
+        }
+    }
+
+    /// Shown while translating and afterwards: the chosen language and a way
+    /// back to the chooser.
     private var languageBar: some View {
         HStack(spacing: DesignSystem.Spacing.s) {
             Image(systemName: "character.bubble")
                 .foregroundStyle(.tint)
-            Text("Translate to")
+            Text("Translating to")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Menu {
-                ForEach(TranslationLanguage.allCases) { language in
-                    Button {
-                        if language != selectedLanguage {
-                            Haptics.selection()
-                            selectedLanguage = language
-                        }
-                    } label: {
-                        if language == selectedLanguage {
-                            Label("\(language.flag)  \(language.displayName)", systemImage: "checkmark")
-                        } else {
-                            Text("\(language.flag)  \(language.displayName)")
-                        }
+            Text("\(selectedLanguage.flag) \(selectedLanguage.displayName)")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Spacer()
+            if savedDocumentTitle == nil {
+                Button("Change") {
+                    if hasUnsavedWork {
+                        showingChangeLanguageConfirm = true
+                    } else {
+                        returnToLanguageChooser()
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(selectedLanguage.flag)
-                    Text(selectedLanguage.displayName)
-                        .font(.subheadline.weight(.semibold))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.tint)
-                }
-                .padding(.horizontal, DesignSystem.Spacing.m)
-                .padding(.vertical, 6)
-                .compatGlass(.capsule, interactive: true)
+                .font(.subheadline)
             }
-            Spacer()
         }
         .padding(.horizontal, DesignSystem.Spacing.l)
         .padding(.vertical, DesignSystem.Spacing.s)
+    }
+
+    private func startTranslation() {
+        Haptics.impact(.light)
+        lastLanguageRaw = selectedLanguage.rawValue
+        hasStarted = true
+        translator.translate(document, to: selectedLanguage)
+    }
+
+    private func returnToLanguageChooser() {
+        translator.cancel()
+        hasStarted = false
     }
 
     // MARK: - Content area
@@ -314,6 +374,10 @@ struct TranslateSheet: View {
                 translator.translate(document, to: selectedLanguage)
             }
             .compatGlassButtonStyle(prominent: true)
+            Button("Choose Another Language") {
+                returnToLanguageChooser()
+            }
+            .font(.subheadline)
             Spacer()
         }
     }

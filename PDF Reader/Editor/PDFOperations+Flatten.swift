@@ -36,7 +36,8 @@ extension PDFOperations {
             options[.userPasswordOption] = password
             options[.ownerPasswordOption] = password
         }
-        guard pdf.write(to: url, withOptions: options) else { throw OpError.writeFailed }
+        // Through a scratch file, so the Library never holds a half-written PDF.
+        try write(pdf, to: url, options: options)
 
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
         let document = Document(

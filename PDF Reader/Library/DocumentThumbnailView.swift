@@ -61,10 +61,18 @@ struct DocumentThumbnailView: View {
         }
         let url = documentURL
         let id = documentID
-        let generated = await Task.detached(priority: .userInitiated) {
-            ThumbnailGenerator.thumbnail(at: url, size: ThumbnailCache.targetSize)
-        }.value
-        guard let generated else { return }
+        // A document a tool has just created may not be readable on the very
+        // first attempt. Without a retry the card kept its grey placeholder
+        // until the app was relaunched.
+        var generated: UIImage?
+        for attempt in 0..<3 {
+            generated = await Task.detached(priority: .userInitiated) {
+                ThumbnailGenerator.thumbnail(at: url, size: ThumbnailCache.targetSize)
+            }.value
+            if generated != nil || Task.isCancelled { break }
+            if attempt < 2 { try? await Task.sleep(for: .milliseconds(700)) }
+        }
+        guard let generated, !Task.isCancelled else { return }
         ThumbnailCache.shared.set(generated, for: id)
         image = generated
     }

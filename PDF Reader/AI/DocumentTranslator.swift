@@ -33,12 +33,33 @@ final class DocumentTranslator {
     /// Per-batch character cap. Translation output often expands ~30% from the
     /// source, so this is conservative against the 4,096-token context window.
     private static let onDevicePerCallCharBudget = 2_400
-    private static let cloudPerCallCharBudget = 12_000
+    /// Kept small on purpose. A whole page per request (the old 12,000) took
+    /// 15 to 20 seconds to come back and regularly overran the reply limit,
+    /// which then fell back to one request per line: a three-page document sat
+    /// on "Page 0 of 3 · 0%" for minutes. Small batches return in a few
+    /// seconds each, so progress moves from the start.
+    private static let cloudPerCallCharBudget = 1_800
+    /// Upper bound on lines per request, so a page of very short lines (a
+    /// table) still fits the reply limit.
+    private static let maxLinesPerBatch = 30
+    /// Requests in flight at once. The on-device model is single-session.
+    private static let cloudConcurrency = 4
+    /// With no batch finishing for this long the run is treated as stuck.
+    private static let stallTimeout: TimeInterval = 75
 
     private(set) var state: State = .idle
     private var task: Task<Void, Never>?
     private var pendingURL: URL?
     private var activeRun: AIAnalyticsRun?
+    private var watchdog: Task<Void, Never>?
+    private var lastProgressAt = Date()
+
+    /// One request's worth of lines from one page.
+    private struct Batch {
+        let page: Int
+        let start: Int
+        let lines: [String]
+    }
 
     func translate(_ document: Document, to language: TranslationLanguage) {
         cancelCurrent()
@@ -88,6 +109,7 @@ final class DocumentTranslator {
             .pageBucket: AppAnalytics.pageBucket(pageCount),
         ])
 
+        startWatchdog()
         task = Task { [weak self] in
             guard let self else { return }
 
@@ -111,54 +133,87 @@ final class DocumentTranslator {
             }
 
             if Task.isCancelled { return }
-            self.state = .translating(progress: 0, currentPage: 0, totalPages: pageCount)
+            self.lastProgressAt = Date()
+            self.state = .translating(progress: 0, currentPage: 1, totalPages: pageCount)
 
-            // 2. Translate each page's lines in a batch.
+            // 2. Translate in small batches, several at a time, and report
+            // progress as each one lands rather than once per page.
+            let budget = generator.textBudget(onDevice: Self.onDevicePerCallCharBudget, cloud: Self.cloudPerCallCharBudget)
+            var batches: [Batch] = []
+            for (pageIndex, lines) in allPageLines.enumerated() {
+                batches.append(contentsOf: Self.batches(for: lines.map { $0.text }, page: pageIndex, budget: budget))
+            }
+            // Anything that doesn't come back translated keeps its original text.
+            var translatedTexts: [[String]] = allPageLines.map { $0.map { $0.text } }
+            let concurrency = generator.backend == .cloud ? Self.cloudConcurrency : 1
+            let batchTotal = batches.count
+            var doneLines = 0
+            var furthestPage = 1
+            translatorLog.notice("[\(runID, privacy: .public)] translating \(batchTotal) batch(es), \(concurrency) at a time")
+
+            do {
+                try await withThrowingTaskGroup(of: (Int, [String]).self) { group in
+                    var next = 0
+                    while next < min(concurrency, batchTotal) {
+                        let index = next
+                        let batch = batches[index]
+                        group.addTask {
+                            let result = try await Self.translateBatch(
+                                lines: batch.lines, generator: generator, languageName: languageName,
+                                runID: runID, pageIndex: batch.page + 1, batchIndex: index + 1, batchTotal: batchTotal
+                            )
+                            return (index, result)
+                        }
+                        next += 1
+                    }
+                    while let (index, result) = try await group.next() {
+                        let batch = batches[index]
+                        for (offset, text) in result.enumerated() where offset < batch.lines.count {
+                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                translatedTexts[batch.page][batch.start + offset] = text
+                            }
+                        }
+                        doneLines += batch.lines.count
+                        furthestPage = max(furthestPage, batch.page + 1)
+                        self.lastProgressAt = Date()
+                        self.state = .translating(
+                            progress: min(Double(doneLines) / Double(max(totalLines, 1)), 1),
+                            currentPage: min(furthestPage, pageCount),
+                            totalPages: pageCount
+                        )
+                        if next < batchTotal {
+                            let nextIndex = next
+                            let nextBatch = batches[nextIndex]
+                            group.addTask {
+                                let result = try await Self.translateBatch(
+                                    lines: nextBatch.lines, generator: generator, languageName: languageName,
+                                    runID: runID, pageIndex: nextBatch.page + 1, batchIndex: nextIndex + 1, batchTotal: batchTotal
+                                )
+                                return (nextIndex, result)
+                            }
+                            next += 1
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                translatorLog.notice("[\(runID, privacy: .public)] cancelled during translation")
+                return
+            } catch {
+                if Task.isCancelled { return }
+                translatorLog.error("[\(runID, privacy: .public)] translation FAILED: \(String(describing: error), privacy: .public)")
+                self.finishRun(failure: error)
+                self.state = .failed(Self.message(for: error))
+                return
+            }
+
+            // Pair each original bbox with its translation.
             var translatedPages: [[TranslatedSegment]] = []
             for (pageIndex, lines) in allPageLines.enumerated() {
-                if Task.isCancelled {
-                    translatorLog.notice("[\(runID, privacy: .public)] cancelled at page \(pageIndex + 1)")
-                    return
-                }
-
-                let pageStart = Date()
-                let texts = lines.map { $0.text }
-                let pageChars = texts.reduce(0) { $0 + $1.count }
-                translatorLog.notice("[\(runID, privacy: .public)] page \(pageIndex + 1)/\(pageCount): lines=\(texts.count) chars=\(pageChars)")
-
-                let translated: [String]
-                do {
-                    translated = try await Self.translateLines(texts, generator: generator, languageName: languageName, runID: runID, pageIndex: pageIndex + 1)
-                } catch is CancellationError {
-                    translatorLog.notice("[\(runID, privacy: .public)] cancellation thrown during page \(pageIndex + 1)")
-                    return
-                } catch {
-                    if Task.isCancelled { return }
-                    translatorLog.error("[\(runID, privacy: .public)] page \(pageIndex + 1) translation FAILED: \(String(describing: error), privacy: .public)")
-                    self.finishRun(failure: error)
-                    self.state = .failed(Self.message(for: error))
-                    return
-                }
-                translatorLog.notice("[\(runID, privacy: .public)] page \(pageIndex + 1) translated in \(Self.elapsed(pageStart))ms — got \(translated.count) segments")
-
-                // Pair each original bbox with its translation, falling back
-                // to the original text when translation came back empty.
                 var segments: [TranslatedSegment] = []
                 for (idx, line) in lines.enumerated() {
-                    let text = idx < translated.count ? translated[idx] : line.text
-                    let finalText = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? line.text
-                        : text
-                    segments.append(TranslatedSegment(bbox: line.bbox, text: finalText))
+                    segments.append(TranslatedSegment(bbox: line.bbox, text: translatedTexts[pageIndex][idx]))
                 }
                 translatedPages.append(segments)
-
-                let progress = Double(pageIndex + 1) / Double(pageCount)
-                self.state = .translating(
-                    progress: progress,
-                    currentPage: pageIndex + 1,
-                    totalPages: pageCount
-                )
             }
 
             if Task.isCancelled { return }
@@ -271,7 +326,36 @@ final class DocumentTranslator {
         activeRun = nil
     }
 
+    /// Fails a run that has stopped making progress, so the user gets an
+    /// explanation and a Retry button instead of an endless spinner.
+    private func startWatchdog() {
+        watchdog?.cancel()
+        lastProgressAt = Date()
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                switch self.state {
+                case .extracting, .translating:
+                    if Date().timeIntervalSince(self.lastProgressAt) > Self.stallTimeout {
+                        self.task?.cancel()
+                        self.task = nil
+                        self.finishRun(label: "stalled")
+                        self.state = .failed("Translation is taking too long. Check your internet connection and try again.")
+                        return
+                    }
+                case .rendering:
+                    continue
+                case .idle, .ready, .failed:
+                    return
+                }
+            }
+        }
+    }
+
     private func cancelCurrent() {
+        watchdog?.cancel()
+        watchdog = nil
         task?.cancel()
         task = nil
         activeRun?.cancelled()
@@ -343,49 +427,50 @@ final class DocumentTranslator {
     /// translations.
     private static let lineSeparator = "\n|||\n"
 
-    /// Translates all `lines` for a page, batching them within
-    /// `perCallCharBudget` and falling back to per-line on count mismatch.
-    private static func translateLines(
-        _ lines: [String],
-        generator: any AIGenerator,
-        languageName: String,
-        runID: String,
-        pageIndex: Int
-    ) async throws -> [String] {
-        guard !lines.isEmpty else { return [] }
-
-        let perCallCharBudget = generator.textBudget(onDevice: onDevicePerCallCharBudget, cloud: cloudPerCallCharBudget)
-        var batches: [[String]] = []
-        var currentBatch: [String] = []
+    /// Cuts one page's lines into requests that stay within `budget`
+    /// characters and `maxLinesPerBatch` lines.
+    private static func batches(for lines: [String], page: Int, budget: Int) -> [Batch] {
+        var result: [Batch] = []
+        var current: [String] = []
+        var currentStart = 0
         var currentSize = 0
-        for line in lines {
+        for (index, line) in lines.enumerated() {
             let cost = line.count + lineSeparator.count
-            if currentSize + cost > perCallCharBudget, !currentBatch.isEmpty {
-                batches.append(currentBatch)
-                currentBatch = []
+            if !current.isEmpty, currentSize + cost > budget || current.count >= maxLinesPerBatch {
+                result.append(Batch(page: page, start: currentStart, lines: current))
+                current = []
                 currentSize = 0
+                currentStart = index
             }
-            currentBatch.append(line)
+            current.append(line)
             currentSize += cost
         }
-        if !currentBatch.isEmpty { batches.append(currentBatch) }
-        translatorLog.debug("[\(runID, privacy: .public)] page \(pageIndex): split into \(batches.count) batch(es)")
-
-        var result: [String] = []
-        for (batchIndex, batch) in batches.enumerated() {
-            if Task.isCancelled { return result }
-            let translated = try await translateBatch(
-                lines: batch,
-                generator: generator,
-                languageName: languageName,
-                runID: runID,
-                pageIndex: pageIndex,
-                batchIndex: batchIndex + 1,
-                batchTotal: batches.count
-            )
-            result.append(contentsOf: translated)
+        if !current.isEmpty {
+            result.append(Batch(page: page, start: currentStart, lines: current))
         }
         return result
+    }
+
+    /// One retry for the failures that usually clear on their own (a dropped
+    /// connection, a busy service). Anything else is thrown straight away.
+    private static func respondWithRetry(
+        generator: any AIGenerator,
+        instructions: String,
+        prompt: String
+    ) async throws -> String {
+        do {
+            return try await generator.respond(instructions: instructions, prompt: prompt)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            switch AIError.from(error) {
+            case .busy, .network:
+                try await Task.sleep(for: .seconds(2))
+                return try await generator.respond(instructions: instructions, prompt: prompt)
+            default:
+                throw error
+            }
+        }
     }
 
     private static func translateBatch(
@@ -448,23 +533,44 @@ final class DocumentTranslator {
         let started = Date()
         let response: String
         do {
-            response = try await generator.respond(instructions: instructions, prompt: joined)
+            response = try await respondWithRetry(generator: generator, instructions: instructions, prompt: joined)
         } catch {
             translatorLog.error("\(tag, privacy: .public): batched call FAILED in \(Self.elapsed(started))ms: \(String(describing: error), privacy: .public)")
             throw error
         }
         translatorLog.debug("\(tag, privacy: .public): batched call done in \(Self.elapsed(started))ms (responseChars=\(response.count))")
 
-        let parts = response
-            .components(separatedBy: lineSeparator)
+        // Split on the bare marker and trim, so a reply that puts the marker
+        // on the same line as text, or ends with one, still lines up.
+        var parts = response
+            .components(separatedBy: "|||")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        while parts.count > lines.count, parts.last?.isEmpty == true { parts.removeLast() }
+        while parts.count > lines.count, parts.first?.isEmpty == true { parts.removeFirst() }
 
         if parts.count == lines.count {
             return parts
         }
 
-        // Mismatch — fall back to per-line translation.
-        translatorLog.notice("\(tag, privacy: .public): delimiter mismatch (sent=\(lines.count) got=\(parts.count)) → per-line fallback")
+        // Mismatch. Halve the batch and try again before resorting to one
+        // request per line: a 30-line batch costs a handful of extra requests
+        // this way instead of thirty.
+        if lines.count > 4 {
+            translatorLog.notice("\(tag, privacy: .public): delimiter mismatch (sent=\(lines.count) got=\(parts.count)), splitting the batch")
+            let middle = lines.count / 2
+            let first = try await translateBatch(
+                lines: Array(lines[..<middle]), generator: generator, languageName: languageName,
+                runID: runID, pageIndex: pageIndex, batchIndex: batchIndex, batchTotal: batchTotal
+            )
+            if Task.isCancelled { throw CancellationError() }
+            let second = try await translateBatch(
+                lines: Array(lines[middle...]), generator: generator, languageName: languageName,
+                runID: runID, pageIndex: pageIndex, batchIndex: batchIndex, batchTotal: batchTotal
+            )
+            return first + second
+        }
+
+        translatorLog.notice("\(tag, privacy: .public): delimiter mismatch (sent=\(lines.count) got=\(parts.count)), per-line fallback")
         var fallback: [String] = []
         for (idx, line) in lines.enumerated() {
             if Task.isCancelled { return fallback }
@@ -499,7 +605,7 @@ final class DocumentTranslator {
             """
         let started = Date()
         do {
-            let response = try await generator.respond(instructions: instructions, prompt: line)
+            let response = try await respondWithRetry(generator: generator, instructions: instructions, prompt: line)
             translatorLog.debug("\(label, privacy: .public): ok in \(Self.elapsed(started))ms (in=\(line.count) out=\(response.count))")
             return response.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
@@ -659,6 +765,7 @@ enum TranslationLanguage: String, CaseIterable, Identifiable {
     case spanish, french, german, italian, portuguese
     case chinese, japanese, korean
     case hindi, arabic, russian
+    case urdu, bengali, turkish, indonesian
 
     var id: Self { self }
 
@@ -675,6 +782,10 @@ enum TranslationLanguage: String, CaseIterable, Identifiable {
         case .hindi: "Hindi"
         case .arabic: "Arabic"
         case .russian: "Russian"
+        case .urdu: "Urdu"
+        case .bengali: "Bengali"
+        case .turkish: "Turkish"
+        case .indonesian: "Indonesian"
         }
     }
 
@@ -691,12 +802,16 @@ enum TranslationLanguage: String, CaseIterable, Identifiable {
         case .hindi: "🇮🇳"
         case .arabic: "🇸🇦"
         case .russian: "🇷🇺"
+        case .urdu: "🇵🇰"
+        case .bengali: "🇧🇩"
+        case .turkish: "🇹🇷"
+        case .indonesian: "🇮🇩"
         }
     }
 
     var isRTL: Bool {
         switch self {
-        case .arabic: true
+        case .arabic, .urdu: true
         default: false
         }
     }

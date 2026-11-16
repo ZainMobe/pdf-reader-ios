@@ -17,7 +17,10 @@ struct ProtectPDFView: View {
     @State private var allowCopying = true
     @State private var allowEditing = true
     @State private var rememberOnThisDevice = true
-    @State private var replaceOriginal = true
+    /// Off by default: replacing deletes the only unprotected copy, and a
+    /// forgotten password then means the file is gone for good.
+    @State private var replaceOriginal = false
+    @State private var showingReplaceConfirm = false
 
     @State private var isWorking = false
     @State private var error: String?
@@ -59,7 +62,13 @@ struct ProtectPDFView: View {
                         Button("Cancel") { dismiss() }.disabled(isWorking)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Protect") { apply() }
+                        Button("Protect") {
+                            if replaceOriginal {
+                                showingReplaceConfirm = true
+                            } else {
+                                apply()
+                            }
+                        }
                             .compatGlassButtonStyle(prominent: true)
                             .disabled(selectedDoc == nil || !passwordsMatch || isWorking
                                       || (useSeparateOwnerPassword && ownerPassword.isEmpty))
@@ -75,6 +84,20 @@ struct ProtectPDFView: View {
                     .padding(DesignSystem.Spacing.xl)
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
+            }
+            .confirmationDialog(
+                "Delete the unprotected original?",
+                isPresented: $showingReplaceConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Protect and Delete Original", role: .destructive) { apply() }
+                Button("Keep Both Copies") {
+                    replaceOriginal = false
+                    apply()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Only the password-protected file will remain. If the password is lost, the document can't be recovered.")
             }
             .alert("Couldn't protect", isPresented: Binding(
                 get: { error != nil }, set: { if !$0 { error = nil } }
@@ -173,7 +196,8 @@ struct ProtectPDFView: View {
     }
 
     private func apply() {
-        guard let doc = selectedDoc, passwordsMatch else { return }
+        guard let doc = selectedDoc, passwordsMatch, !isWorking else { return }
+        let replaceOriginal = self.replaceOriginal
         // PDFAccessPermissions is imported as an enum, not an OptionSet,
         // so the flags are combined as a raw bitmask.
         var flags: [PDFAccessPermissions] = [.allowsContentAccessibility]

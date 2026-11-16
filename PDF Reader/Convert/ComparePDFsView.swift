@@ -6,8 +6,12 @@ import SwiftUI
 struct ComparePDFsView: View {
     @Environment(\.dismiss) private var dismiss
 
+    /// Which of the two documents the list is currently choosing.
+    enum Slot { case original, revised }
+
     @State private var docA: Document?
     @State private var docB: Document?
+    @State private var activeSlot: Slot = .original
     @State private var isWorking = false
     @State private var error: String?
     @State private var result: PDFCompare.Result?
@@ -18,14 +22,32 @@ struct ComparePDFsView: View {
                 if let result, let docA, let docB {
                     CompareResultsView(result: result, docA: docA, docB: docB)
                 } else {
+                    // Two slots at the top and a single list below. The form
+                    // used to stack an "Original" list and a "Revised" list;
+                    // with a real Library the second list was far off screen,
+                    // so ticking a second file only moved the first tick and
+                    // Compare never enabled.
                     Form {
-                        SourceDocumentSection(selected: $docA, title: "Original")
-                        SourceDocumentSection(selected: $docB, title: "Revised")
                         Section {
-                            Text("Pages are compared in order. Text changes are shown word by word; the visual views help with layout, images and scans.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            slotRow(.original, title: "Original", document: docA)
+                            slotRow(.revised, title: "Revised", document: docB)
+                        } header: {
+                            Text("Documents to compare")
+                        } footer: {
+                            if let docA, let docB, docA.id == docB.id {
+                                Text("Choose two different documents.")
+                                    .foregroundStyle(.red)
+                            } else {
+                                Text("Pages are compared in order. Text changes are shown word by word; the visual views help with layout, images and scans.")
+                            }
                         }
+                        SourceDocumentSection(
+                            selected: Binding(
+                                get: { activeSlot == .original ? docA : docB },
+                                set: { choose($0) }
+                            ),
+                            title: activeSlot == .original ? "Choose the original" : "Choose the revised version"
+                        )
                     }
                 }
             }
@@ -68,8 +90,50 @@ struct ComparePDFsView: View {
         .trackScreen(.toolCompare)
     }
 
+    private func slotRow(_ slot: Slot, title: String, document: Document?) -> some View {
+        Button {
+            Haptics.selection()
+            activeSlot = slot
+        } label: {
+            HStack(spacing: DesignSystem.Spacing.m) {
+                Image(systemName: document == nil ? "circle.dashed" : "checkmark.circle.fill")
+                    .foregroundStyle(document == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(document?.title ?? "Tap, then pick a document below")
+                        .foregroundStyle(document == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if activeSlot == slot {
+                    Text("Choosing")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title): \(document?.title ?? "not chosen")")
+    }
+
+    /// Fills the active slot, then moves on to the other one if it is empty,
+    /// so two taps in a row choose both documents.
+    private func choose(_ document: Document?) {
+        switch activeSlot {
+        case .original:
+            docA = document
+            if document != nil, docB == nil { activeSlot = .revised }
+        case .revised:
+            docB = document
+            if document != nil, docA == nil { activeSlot = .original }
+        }
+    }
+
     private func compare() {
-        guard let a = docA, let b = docB else { return }
+        guard let a = docA, let b = docB, a.id != b.id, !isWorking else { return }
         let urlA = a.fileURL, urlB = b.fileURL
         isWorking = true
         let started = Date()

@@ -56,6 +56,15 @@ final class ReaderController {
     /// rewrite the entire PDF even when nothing changed.
     private var isDirty = false
 
+    /// Modification date of the file as this controller last loaded or wrote
+    /// it. Lets `reloadFromExternalChange` tell a real content change from
+    /// the metadata-only notifications iCloud sends while a file uploads.
+    private var lastKnownModification: Date?
+
+    private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    }
+
     func attach(pdfView: PDFView, documentURL: URL, documentID: UUID) {
         let isNewView = self.pdfView !== pdfView
         let isSameDocument = self.documentURL == documentURL
@@ -114,6 +123,7 @@ final class ReaderController {
         if !isSameDocument {
             disconnect()
             self.documentURL = documentURL
+            lastKnownModification = Self.modificationDate(of: documentURL)
             let presenter = PDFFilePresenter(url: documentURL) { [weak self] in
                 let owner = self
                 Task { @MainActor in
@@ -244,32 +254,113 @@ final class ReaderController {
         return !added.isEmpty
     }
 
-    /// Drops a sticky-note icon at the center of the currently visible page.
-    /// The note's body text is `contents`; tapping the icon in PDFView shows
-    /// the popup with that text.
+    // MARK: - Editable annotations (text boxes and sticky notes)
+
+    private static func subtype(of annotation: PDFAnnotation) -> String {
+        (annotation.type ?? "").replacingOccurrences(of: "/", with: "")
+    }
+
+    static func isStickyNote(_ annotation: PDFAnnotation) -> Bool {
+        subtype(of: annotation) == "Text"
+    }
+
+    static func isTextBox(_ annotation: PDFAnnotation) -> Bool {
+        subtype(of: annotation) == "FreeText"
+    }
+
+    /// Annotations the user can tap to edit and drag to move.
+    static func isUserEditable(_ annotation: PDFAnnotation) -> Bool {
+        isStickyNote(annotation) || isTextBox(annotation)
+    }
+
+    /// The page in the middle of the viewport and the point of it that is
+    /// there, in page space. New annotations go where the user is looking:
+    /// the centre of the *page* can be off screen when zoomed in.
+    private func viewportAnchor() -> (page: PDFPage, point: CGPoint)? {
+        guard let pdfView else { return nil }
+        let centre = CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
+        guard let page = pdfView.page(for: centre, nearest: true) ?? pdfView.currentPage else { return nil }
+        let bounds = page.bounds(for: pdfView.displayBox)
+        var point = pdfView.convert(centre, to: page)
+        if !bounds.contains(point) {
+            point = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
+        return (page, point)
+    }
+
+    /// PDFView caches rendered annotations; removing and re-adding is what
+    /// makes a changed one redraw.
+    private func redraw(_ annotation: PDFAnnotation) {
+        guard let page = annotation.page else { return }
+        page.removeAnnotation(annotation)
+        page.addAnnotation(annotation)
+    }
+
+    /// Called by the page view when a drag has moved an annotation.
+    func annotationDidMove(_ annotation: PDFAnnotation) {
+        scheduleSave()
+    }
+
+    /// Deletes a text box or sticky note.
+    func removeAnnotation(_ annotation: PDFAnnotation) {
+        Haptics.impact(.light)
+        annotation.page?.removeAnnotation(annotation)
+        // Drop it from the undo history too, or Undo would later "remove"
+        // something that is already gone.
+        undoStack = undoStack
+            .map { group in group.filter { $0 !== annotation } }
+            .filter { !$0.isEmpty }
+        scheduleSave()
+    }
+
+    /// Drops a sticky-note icon in the outer margin, level with what the user
+    /// is looking at. The icon used to land in the middle of the page, on top
+    /// of the very text it was commenting on.
     func addStickyNote(text: String) {
-        guard
-            let pdfView,
-            let page = pdfView.currentPage
-        else { return }
+        guard let pdfView, let anchor = viewportAnchor() else { return }
         Haptics.impact(.light)
 
+        let page = anchor.page
         let pageBounds = page.bounds(for: pdfView.displayBox)
-        let noteSize = CGSize(width: 32, height: 32)
-        let origin = CGPoint(
-            x: pageBounds.midX - noteSize.width / 2,
-            y: pageBounds.midY - noteSize.height / 2
+        let noteSize = CGSize(width: 22, height: 22)
+        let inset: CGFloat = 6
+        var origin = CGPoint(
+            x: pageBounds.maxX - noteSize.width - inset,
+            y: min(max(anchor.point.y - noteSize.height / 2, pageBounds.minY + inset),
+                   pageBounds.maxY - noteSize.height - inset)
         )
+        // Don't stack a new note exactly on an existing one.
+        let existing = page.annotations.filter { Self.isStickyNote($0) }.map(\.bounds)
+        var attempts = 0
+        while attempts < 20,
+              existing.contains(where: { $0.intersects(CGRect(origin: origin, size: noteSize)) }) {
+            origin.y -= noteSize.height + 4
+            if origin.y < pageBounds.minY + inset {
+                origin.y = pageBounds.maxY - noteSize.height - inset
+                origin.x -= noteSize.width + 4
+            }
+            attempts += 1
+        }
+
         let annotation = PDFAnnotation(
             bounds: CGRect(origin: origin, size: noteSize),
             forType: .text,
             withProperties: nil
         )
         annotation.contents = text.isEmpty ? "Note" : text
-        annotation.color = .systemYellow
+        // Slightly see-through, so anything it does overlap stays readable.
+        annotation.color = UIColor.systemYellow.withAlphaComponent(0.8)
         annotation.iconType = .note
         page.addAnnotation(annotation)
         recordEdit([annotation])
+        scheduleSave()
+    }
+
+    /// Replaces the text of a sticky note.
+    func updateStickyNote(_ annotation: PDFAnnotation, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        annotation.contents = trimmed.isEmpty ? "Note" : trimmed
+        redraw(annotation)
         scheduleSave()
     }
 
@@ -288,32 +379,92 @@ final class ReaderController {
 
     // MARK: - Edit (Pro)
 
-    /// Adds a free-text annotation at the center of the current page with the
-    /// given content. The annotation is editable in PDFKit's standard markup UI.
-    func addText(_ content: String) {
-        guard
-            let pdfView,
-            let page = pdfView.currentPage,
-            !content.trimmingCharacters(in: .whitespaces).isEmpty
-        else { return }
+    /// A font size that reads comfortably at the current zoom level. The old
+    /// fixed 14 pt is page-space: on a phone, where a page is shown at about
+    /// half size, it came out at roughly 7 pt on screen.
+    var suggestedTextSize: CGFloat {
+        let scale = pdfView.map { max($0.scaleFactor, 0.1) } ?? 1
+        return min(max((17 / scale).rounded(), 10), 48)
+    }
 
+    /// Size of a text box that fits `content` at `fontSize`, no wider than
+    /// `maxWidth`. A box that hugs its text is what makes the text appear
+    /// where the box is placed; a wide box showed it at the box's left edge.
+    private static func textBoxSize(for content: String, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
+        let font = UIFont.systemFont(ofSize: fontSize)
+        let padding: CGFloat = 8
+        let measured = (content as NSString).boundingRect(
+            with: CGSize(width: max(maxWidth - padding * 2, fontSize * 2), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        )
+        return CGSize(
+            width: min(max(ceil(measured.width) + padding * 2, fontSize * 2), maxWidth),
+            height: max(ceil(measured.height) + padding * 2, font.lineHeight + padding)
+        )
+    }
+
+    /// Adds a text box in the middle of what is on screen. It can then be
+    /// dragged to reposition and tapped to edit, restyle or delete.
+    @discardableResult
+    func addText(_ content: String, fontSize: CGFloat? = nil, color: UIColor = .black) -> PDFAnnotation? {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pdfView, let anchor = viewportAnchor(), !trimmed.isEmpty else { return nil }
+
+        let page = anchor.page
         let pageBounds = page.bounds(for: pdfView.displayBox)
-        let textSize = CGSize(width: min(pageBounds.width * 0.6, 320), height: 80)
+        let size = fontSize ?? suggestedTextSize
+        let boxSize = Self.textBoxSize(for: trimmed, fontSize: size, maxWidth: pageBounds.width * 0.9)
         let origin = CGPoint(
-            x: pageBounds.midX - textSize.width / 2,
-            y: pageBounds.midY - textSize.height / 2
+            x: min(max(anchor.point.x - boxSize.width / 2, pageBounds.minX), max(pageBounds.minX, pageBounds.maxX - boxSize.width)),
+            y: min(max(anchor.point.y - boxSize.height / 2, pageBounds.minY), max(pageBounds.minY, pageBounds.maxY - boxSize.height))
         )
         let annotation = PDFAnnotation(
-            bounds: CGRect(origin: origin, size: textSize),
+            bounds: CGRect(origin: origin, size: boxSize),
             forType: .freeText,
             withProperties: nil
         )
-        annotation.contents = content
-        annotation.font = .systemFont(ofSize: 14)
-        annotation.fontColor = .label
+        annotation.contents = trimmed
+        annotation.font = .systemFont(ofSize: size)
+        // A fixed colour, not `.label`: that resolves to white in Dark Mode,
+        // which is invisible on a white page.
+        annotation.fontColor = color
         annotation.color = .clear
+        annotation.alignment = .left
         page.addAnnotation(annotation)
         recordEdit([annotation])
+        scheduleSave()
+        return annotation
+    }
+
+    /// Applies new text and styling to an existing text box, resizing it to
+    /// fit while keeping its top-left corner where it was.
+    func updateText(_ annotation: PDFAnnotation, content: String, fontSize: CGFloat, color: UIColor) {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            removeAnnotation(annotation)
+            return
+        }
+        guard let page = annotation.page else { return }
+        let pageBounds = page.bounds(for: pdfView?.displayBox ?? .cropBox)
+        let boxSize = Self.textBoxSize(for: trimmed, fontSize: fontSize, maxWidth: pageBounds.width * 0.9)
+        let old = annotation.bounds
+        var bounds = CGRect(
+            x: old.minX,
+            y: old.maxY - boxSize.height,
+            width: boxSize.width,
+            height: boxSize.height
+        )
+        bounds.origin.x = min(max(bounds.origin.x, pageBounds.minX), max(pageBounds.minX, pageBounds.maxX - bounds.width))
+        bounds.origin.y = min(max(bounds.origin.y, pageBounds.minY), max(pageBounds.minY, pageBounds.maxY - bounds.height))
+
+        page.removeAnnotation(annotation)
+        annotation.contents = trimmed
+        annotation.font = .systemFont(ofSize: fontSize)
+        annotation.fontColor = color
+        annotation.bounds = bounds
+        page.addAnnotation(annotation)
         scheduleSave()
     }
 
@@ -437,6 +588,7 @@ final class ReaderController {
         undoStack.removeAll()
         isDirty = false
         isRedactingArea = false
+        lastKnownModification = Self.modificationDate(of: url)
         if let pdfView {
             let reloaded = PDFDocument.opened(at: url)
             reloaded?.delegate = ThemedDocumentDelegate.shared
@@ -586,6 +738,7 @@ final class ReaderController {
             return
         }
         isDirty = false
+        lastKnownModification = Self.modificationDate(of: url)
 
         // The first page may now look different (signature, ink, highlight,
         // redaction, etc.), so drop the cached library thumbnail and let the
@@ -598,16 +751,40 @@ final class ReaderController {
 
     /// Called by our `PDFFilePresenter` when another writer modifies the file.
     /// Reloads the underlying `PDFView` so the user sees the latest version.
+    ///
+    /// The same callback also fires for changes that are not content changes:
+    /// iCloud reports upload progress and sync state through it. A file a tool
+    /// has just created is uploading at exactly the moment the user opens it,
+    /// so the Reader used to be told to reload over and over, and whenever
+    /// that reload caught the file mid-coordination it replaced a perfectly
+    /// good document with nothing, leaving a blank page view. So:
+    ///
+    ///  * only reload when the file's modification date has moved on, and
+    ///  * never replace what is on screen with a document that failed to load
+    ///    or has no pages.
     private func reloadFromExternalChange() {
         guard let pdfView, let url = documentURL else { return }
+        guard let modified = Self.modificationDate(of: url) else { return }
+        if let lastKnownModification, modified <= lastKnownModification { return }
+        guard
+            let reloaded = PDFDocument.opened(at: url),
+            reloaded.isLocked || reloaded.pageCount > 0
+        else { return }
+        lastKnownModification = modified
+
         // Annotation references in the undo stack belong to the soon-to-be
         // replaced PDFDocument, so they'd dangle after the reload. Unsaved
         // in-memory edits are superseded by the external write.
+        let pageIndex = currentPageIndex
         undoStack.removeAll()
         isDirty = false
-        let reloaded = PDFDocument.opened(at: url)
-        reloaded?.delegate = ThemedDocumentDelegate.shared
+        reloaded.delegate = ThemedDocumentDelegate.shared
         pdfView.document = reloaded
+        if let pageIndex, reloaded.pageCount > 0,
+           let page = reloaded.page(at: min(pageIndex, reloaded.pageCount - 1)) {
+            pdfView.go(to: page)
+        }
+        refreshPendingRedactionCount()
     }
 }
 

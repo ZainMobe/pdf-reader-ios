@@ -78,10 +78,11 @@ enum AIError: Error, Equatable {
             return "You're offline. Cloud AI needs an internet connection."
         case .network(let detail):
             return "Couldn't reach the AI service: \(detail)"
-        case .server(let status, let message):
-            return status == 401 || status == 403
-                ? "The AI service rejected this app's key. Please update the app."
-                : "The AI service returned an error (\(status)): \(message)"
+        case .server:
+            // The provider's own message (already written to the log) talks
+            // about API keys, credit balances and consoles. None of that is
+            // something a customer can act on, so it is never shown.
+            return "AI features are temporarily unavailable. Please try again later."
         case .other(let detail):
             return detail
         }

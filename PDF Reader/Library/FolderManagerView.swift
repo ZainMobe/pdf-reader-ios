@@ -31,6 +31,11 @@ struct FolderManagerView: View {
                         .buttonStyle(.plain)
                         .disabled(!canCreate)
                     }
+                    if nameTaken(newName, excluding: nil) {
+                        Label("A folder with this name already exists", systemImage: "exclamationmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 if folders.isEmpty {
@@ -114,13 +119,21 @@ struct FolderManagerView: View {
                 }
                 Button("Save") {
                     let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let folder = renamingFolder, !trimmed.isEmpty {
+                    if let folder = renamingFolder, !trimmed.isEmpty, !nameTaken(trimmed, excluding: folder) {
                         folder.name = trimmed
                         AppAnalytics.libraryAction(.folders, [.option: "rename"])
                     }
                     renamingFolder = nil
                     renameText = ""
                 }
+                .disabled(
+                    renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || nameTaken(renameText, excluding: renamingFolder)
+                )
+            } message: {
+                Text(nameTaken(renameText, excluding: renamingFolder)
+                     ? "A folder with this name already exists."
+                     : "Choose a name that no other folder uses.")
             }
         }
         .trackScreen(.folderManager)
@@ -128,11 +141,25 @@ struct FolderManagerView: View {
 
     private var canCreate: Bool {
         !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !nameTaken(newName, excluding: nil)
+    }
+
+    /// True when another folder already has this name, ignoring case and
+    /// surrounding spaces. Two folders called the same thing can't be told
+    /// apart when moving a document.
+    private func nameTaken(_ name: String, excluding: Folder?) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return folders.contains { folder in
+            folder.id != excluding?.id
+                && folder.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(trimmed) == .orderedSame
+        }
     }
 
     private func createFolder() {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !nameTaken(trimmed, excluding: nil) else { return }
         let folder = Folder(name: trimmed)
         modelContext.insert(folder)
         AppAnalytics.libraryAction(.folders, [.option: "create"])

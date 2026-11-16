@@ -49,7 +49,7 @@ struct SourceDocumentSection: View {
                                 Text(doc.title)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                Text("\(doc.pageCount) \(doc.pageCount == 1 ? "page" : "pages") · \(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))")
+                                Text("\(doc.pageCountLabel) · \(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

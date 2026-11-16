@@ -53,12 +53,20 @@ struct SettingsHomeView: View {
                     LabeledContent("Plan", value: entitlements.isPro ? "Pro" : "Free")
                     // Lifetime is a one-time purchase; the subscription
                     // management sheet would be empty for it.
-                    if entitlements.isPro, entitlements.activeProductID != SubscriptionTier.lifetime.id {
-                        Button {
-                            AppAnalytics.settingChanged("manage_subscription", "opened")
-                            showingManageSubscription = true
-                        } label: {
-                            Label("Manage Subscription", systemImage: "creditcard")
+                    if entitlements.isPro {
+                        // Lifetime is a one-time purchase, and Pro can also
+                        // come from a promotional grant: neither has anything
+                        // to manage, and neither should be offered an upgrade.
+                        if let productID = entitlements.activeProductID, productID != SubscriptionTier.lifetime.id {
+                            Button {
+                                AppAnalytics.settingChanged("manage_subscription", "opened")
+                                showingManageSubscription = true
+                            } label: {
+                                Label("Manage Subscription", systemImage: "creditcard")
+                            }
+                        } else {
+                            Label("All Pro features are unlocked", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(.secondary)
                         }
                     } else {
                         Button {

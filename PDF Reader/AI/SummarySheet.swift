@@ -18,12 +18,7 @@ struct SummarySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: DesignSystem.Spacing.xs) {
-                        Image(systemName: "sparkles")
-                        Text(AIEngine.availability().backend?.displayName ?? "On-device")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    AIBackendChip()
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     // Once the summary is final, let the user take it with them.
@@ -67,9 +62,8 @@ struct SummarySheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, DesignSystem.Spacing.xxl)
         case .streaming(let text), .done(let text):
-            Text(text)
-                .font(.body)
-                .textSelection(.enabled)
+            // Rendered, not raw: the model answers in Markdown.
+            MarkdownText(text: text)
         case .failed(let message):
             ContentUnavailableView(
                 "Couldn't summarize",

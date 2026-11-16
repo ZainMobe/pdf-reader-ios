@@ -72,7 +72,7 @@ struct WatermarkView: View {
                                     Text(doc.title)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    Text("\(doc.pageCount) pages")
+                                    Text(doc.pageCountLabel)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -140,7 +140,7 @@ struct WatermarkView: View {
             defer { isWorking = false }
             await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             do {
-                let stamped = try PDFOperations.watermark(
+                let stamped = try await PDFOperations.watermark(
                     doc,
                     text: trimmed,
                     opacity: alpha,

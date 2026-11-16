@@ -71,6 +71,9 @@ nonisolated enum WordExporter {
         var runs: [Run]
         /// Page-space x positions where a column gap starts (tab stops).
         var tabPositions: [CGFloat] = []
+        /// True for text set at an angle: a diagonal watermark or a stamp
+        /// running up the margin. It is not part of the reading text.
+        var isRotated = false
         var text: String { runs.map(\.text).joined() }
         var dominantSize: CGFloat {
             var weights: [CGFloat: Int] = [:]
@@ -121,6 +124,8 @@ nonisolated enum WordExporter {
         var blocks: [Block]
         var textBounds: CGRect?
         var isScan: Bool
+        /// Text of a diagonal watermark found on the page, if any.
+        var watermark: String? = nil
     }
 
     enum ExportFailure: Error { case nothingToExport }
@@ -149,6 +154,18 @@ nonisolated enum WordExporter {
             : box.size
 
         var lines = extractLines(page: page, box: box)
+
+        // A watermark is angled text laid over the page. Left in, it came out
+        // as an enormous ordinary paragraph ("CONFIDENTI / AL") on top of the
+        // real content. Take it out of the body and carry it across as a
+        // proper Word watermark instead (see `WordWriter.watermarkHeaderXML`).
+        let rotated = lines.filter(\.isRotated)
+        lines.removeAll(where: \.isRotated)
+        let watermark = rotated
+            .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+            .map { $0.text.trimmingCharacters(in: .whitespaces) }
+            .flatMap { $0.count >= 2 ? $0 : nil }
+
         for i in lines.indices { insertColumnTabs(into: &lines[i], page: page) }
 
         let hasText = !lines.isEmpty
@@ -163,8 +180,9 @@ nonisolated enum WordExporter {
             let isBlank = graphics.images.isEmpty && graphics.paths.isEmpty
             guard !isBlank, options.embedScannedPages,
                   let figure = renderFigure(page: page, rect: box, box: box, displaySize: displaySize, options: options, preferPNG: false) else {
-                return PageContent(box: box, displaySize: displaySize, blocks: [], textBounds: nil, isScan: true)
+                return PageContent(box: box, displaySize: displaySize, blocks: [], textBounds: nil, isScan: true, watermark: watermark)
             }
+            // The page image already shows any watermark.
             return PageContent(box: box, displaySize: displaySize, blocks: [.figure(figure)], textBounds: nil, isScan: true)
         }
         var figureRects = selectFigureRects(images: graphics.images, paths: graphics.paths, lines: lines, box: box, pageArea: pageArea, bodySize: bodyFontSize(of: lines))
@@ -213,7 +231,7 @@ nonisolated enum WordExporter {
         }
 
         let ordered = readingOrder(blocks, layout: layout)
-        return PageContent(box: box, displaySize: displaySize, blocks: ordered, textBounds: textBounds.isNull ? nil : textBounds, isScan: false)
+        return PageContent(box: box, displaySize: displaySize, blocks: ordered, textBounds: textBounds.isNull ? nil : textBounds, isScan: false, watermark: watermark)
     }
 
     // MARK: Text lines
@@ -270,6 +288,8 @@ nonisolated enum WordExporter {
             guard bounds.width > 0.5, bounds.height > 0.5 else { continue }
 
             var runs: [Run] = []
+            /// Largest font size PDFKit actually reported for this line.
+            var reportedFontSize: CGFloat = 0
             if let attributed = selection.attributedString, attributed.length > 0 {
                 let ns = attributed.string as NSString
                 attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length), options: []) { attrs, range, _ in
@@ -277,6 +297,7 @@ nonisolated enum WordExporter {
                         .replacingOccurrences(of: "\r", with: " ")
                         .replacingOccurrences(of: "\n", with: " ")
                     let font = attrs[.font] as? UIFont
+                    if let font { reportedFontSize = max(reportedFontSize, font.pointSize) }
                     let run = makeRun(text: text, font: font, color: attrs[.foregroundColor] as? UIColor, fallbackSize: bounds.height * 0.8)
                     if let last = runs.last, last.sameStyle(as: run) {
                         runs[runs.count - 1].text += run.text
@@ -290,7 +311,18 @@ nonisolated enum WordExporter {
             }
             // Drop lines that are only whitespace after cleaning.
             guard runs.contains(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) else { continue }
-            lines.append(Line(bounds: bounds, runs: runs))
+
+            // A horizontal line of text is about as tall as its font. Text
+            // set at an angle has a bounding box far taller than that: a
+            // 45-degree watermark is roughly as tall as it is long.
+            let glyphCount = cleaned.filter { !$0.isWhitespace }.count
+            let isRotated: Bool
+            if reportedFontSize > 0 {
+                isRotated = glyphCount >= 2 && bounds.height > reportedFontSize * 2.2
+            } else {
+                isRotated = glyphCount >= 6 && bounds.width / bounds.height < 1.6
+            }
+            lines.append(Line(bounds: bounds, runs: runs, isRotated: isRotated))
         }
         return lines
     }
@@ -895,6 +927,17 @@ nonisolated enum WordExporter {
             var relationships = ""
             var pictureIndex = 0
 
+            // A watermark belongs to the section's header in Word, which is
+            // what puts it behind the text on every page.
+            let watermark = pages.compactMap(\.watermark).first
+            var headerOverride = ""
+            var headerReference = ""
+            if watermark != nil {
+                headerOverride = "<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>"
+                headerReference = "<w:headerReference w:type=\"default\" r:id=\"rIdHeader1\"/>"
+                relationships += "<Relationship Id=\"rIdHeader1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>"
+            }
+
             for (pageIndex, page) in pages.enumerated() {
                 for block in page.blocks {
                     switch block {
@@ -921,7 +964,7 @@ nonisolated enum WordExporter {
             let pgH = Int(pageSize.height * Self.twipsPerPoint)
             let orient = pageSize.width > pageSize.height ? " w:orient=\"landscape\"" : ""
             let sectPr = """
-            <w:sectPr><w:pgSz w:w="\(pgW)" w:h="\(pgH)"\(orient)/><w:pgMar w:top="\(Int(margins.top * Self.twipsPerPoint))" w:right="\(Int(margins.right * Self.twipsPerPoint))" w:bottom="\(Int(margins.bottom * Self.twipsPerPoint))" w:left="\(Int(margins.left * Self.twipsPerPoint))" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>
+            <w:sectPr>\(headerReference)<w:pgSz w:w="\(pgW)" w:h="\(pgH)"\(orient)/><w:pgMar w:top="\(Int(margins.top * Self.twipsPerPoint))" w:right="\(Int(margins.right * Self.twipsPerPoint))" w:bottom="\(Int(margins.bottom * Self.twipsPerPoint))" w:left="\(Int(margins.left * Self.twipsPerPoint))" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>
             """
 
             let zip = ZipArchive.Writer()
@@ -935,6 +978,7 @@ nonisolated enum WordExporter {
             <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
             <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
             <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
+            \(headerOverride)
             <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
             <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
             </Types>
@@ -981,7 +1025,41 @@ nonisolated enum WordExporter {
             for item in media {
                 zip.add("word/media/\(item.name)", data: item.data)
             }
+            if let watermark {
+                zip.add("word/header1.xml", data: Data(Self.watermarkHeaderXML(text: watermark, pageWidth: pageSize.width).utf8))
+            }
             return zip.finish()
+        }
+
+        /// A header holding Word's standard text watermark: grey, half
+        /// transparent, rotated 45 degrees and centred behind the page text.
+        /// This is the same markup Word writes for Design > Watermark.
+        static func watermarkHeaderXML(text: String, pageWidth: CGFloat) -> String {
+            let escaped = PDFExport.xmlEscape(text)
+            // The shape is fitted to the text, so its proportions follow the
+            // length of the string.
+            let width = min(max(pageWidth * 0.75, 200), 520)
+            let height = width / max(CGFloat(text.count) * 0.42, 1.6)
+            let w = String(format: "%.1f", Double(width))
+            let h = String(format: "%.1f", Double(height))
+            return """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word">
+            <w:p><w:r><w:pict>
+            <v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e">
+            <v:formulas><v:f eqn="sum #0 0 10800"/><v:f eqn="prod #0 2 1"/><v:f eqn="sum 21600 0 @1"/><v:f eqn="sum 0 0 @2"/><v:f eqn="sum 21600 0 @3"/><v:f eqn="if @0 @3 0"/><v:f eqn="if @0 21600 @1"/><v:f eqn="if @0 0 @2"/><v:f eqn="if @0 @4 21600"/><v:f eqn="mid @5 @6"/><v:f eqn="mid @8 @5"/><v:f eqn="mid @7 @8"/><v:f eqn="mid @6 @7"/><v:f eqn="sum @6 0 @5"/></v:formulas>
+            <v:path textpathok="t" o:connecttype="custom" o:connectlocs="@9,0;@10,10800;@11,21600;@12,10800" o:connectangles="270,180,90,0"/>
+            <v:textpath on="t" fitshape="t"/>
+            <v:handles><v:h position="#0,bottomRight" xrange="6629,14971"/></v:handles>
+            <o:lock v:ext="edit" text="t" shapetype="t"/>
+            </v:shapetype>
+            <v:shape id="PowerPlusWaterMarkObject1" o:spid="_x0000_s2049" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:\(w)pt;height:\(h)pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="silver" stroked="f">
+            <v:fill opacity=".5"/>
+            <v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="\(escaped)"/>
+            </v:shape>
+            </w:pict></w:r></w:p>
+            </w:hdr>
+            """
         }
 
         // MARK: Paragraphs

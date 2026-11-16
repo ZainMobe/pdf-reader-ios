@@ -53,7 +53,7 @@ struct PageNumbersView: View {
                                     Text(doc.title)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    Text("\(doc.pageCount) pages")
+                                    Text(doc.pageCountLabel)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -109,7 +109,7 @@ struct PageNumbersView: View {
             defer { isWorking = false }
             await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             do {
-                let numbered = try PDFOperations.addPageNumbers(doc, in: modelContext)
+                let numbered = try await PDFOperations.addPageNumbers(doc, in: modelContext)
                 try? modelContext.save()
                 AppAnalytics.toolCompleted(.pageNumbers, startedAt: started, pageCount: numbered.pageCount)
                 success = ToolSuccessResult(

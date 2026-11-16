@@ -45,6 +45,12 @@ struct MergePDFsView: View {
                     Text("Tap documents in the order you want them merged. Tap again to deselect.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !selected.isEmpty {
+                        // Says up front what the result will contain, so a
+                        // missing document is obvious before merging.
+                        Label(selectionSummary, systemImage: "doc.on.doc")
+                            .font(.subheadline.weight(.medium))
+                    }
                 }
                 Section("Documents") {
                     if documents.isEmpty {
@@ -96,6 +102,11 @@ struct MergePDFsView: View {
             }
     }
 
+    private var selectionSummary: String {
+        let pages = selected.reduce(0) { $0 + $1.pageCount }
+        return "\(selected.count) \(selected.count == 1 ? "document" : "documents") selected, \(pages) \(pages == 1 ? "page" : "pages") in total"
+    }
+
     private var mergeLabel: String {
         selected.count < 2 ? "Select 2+" : "Merge \(selected.count)"
     }
@@ -116,7 +127,7 @@ struct MergePDFsView: View {
             VStack(alignment: .leading) {
                 Text(doc.title)
                     .foregroundStyle(.primary)
-                Text("\(doc.pageCount) pages")
+                Text("\(doc.pageCountLabel)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -137,7 +148,15 @@ struct MergePDFsView: View {
     }
 
     private func merge() {
-        let sources = selected
+        guard !isWorking else { return }
+        // A document deleted elsewhere while this sheet was open must not be
+        // merged from a dead record.
+        let sources = selected.filter { doc in documents.contains(where: { $0.id == doc.id }) }
+        guard sources.count >= 2 else {
+            selected = sources
+            error = "Select at least two documents to merge."
+            return
+        }
         let sourceCount = sources.count
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = trimmedTitle.isEmpty ? "Merged PDF" : trimmedTitle
@@ -151,14 +170,16 @@ struct MergePDFsView: View {
                 await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             }
             do {
-                let merged = try PDFOperations.merge(sources, title: finalTitle, in: modelContext)
+                let merged = try await PDFOperations.merge(sources, title: finalTitle, in: modelContext)
                 try? modelContext.save()
                 AppAnalytics.toolCompleted(.merge, startedAt: started, pageCount: merged.pageCount, fileCount: sourceCount)
                 success = ToolSuccessResult(
                     title: "PDFs Merged",
-                    summary: "Combined \(sourceCount) documents into 1 — \(merged.pageCount) pages total",
+                    summary: "Combined \(sourceCount) documents into 1, \(merged.pageCount) pages total",
                     documents: [merged]
                 )
+            } catch is CancellationError {
+                // The sheet went away mid-run; nothing was written.
             } catch {
                 AppAnalytics.toolFailed(.merge, error: error)
                 self.error = error.localizedDescription

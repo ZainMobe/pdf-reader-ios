@@ -49,7 +49,12 @@ struct ReaderView: View {
     @State private var sidebarSnapshotPageIndex: Int = 0
     @State private var showingPaywall = false
     @State private var showingAddText = false
-    @State private var newTextContent = ""
+    /// A text box or sticky note the user tapped on the page.
+    @State private var editingAnnotation: EditableAnnotation?
+    /// Briefly shown after adding text or a note, so the user knows the new
+    /// item can be dragged and tapped.
+    @State private var placementHint: String?
+    @State private var placementHintTask: Task<Void, Never>?
     @State private var showingNotePrompt = false
     @State private var noteText = ""
     @State private var showingWatermarkSheet = false
@@ -106,13 +111,35 @@ struct ReaderView: View {
                     controller: controller,
                     isRedactingArea: controller.isRedactingArea,
                     theme: readerTheme,
-                    onPencilAction: { startInk(source: .readerPencil) }
+                    onPencilAction: { startInk(source: .readerPencil) },
+                    onAnnotationTapped: { annotation in
+                        editingAnnotation = EditableAnnotation(annotation: annotation)
+                    }
                 )
                 .id(pdfReloadToken)
                 .background(Color(uiColor: readerTheme.viewBackground))
             }
         }
         .ignoresSafeArea(.container, edges: .bottom)
+        // The tab bar belongs to the app's top level, not to a document. Left
+        // visible, it sat on top of the bottom of every page (footers, page
+        // numbers, signature lines).
+        .toolbar(.hidden, for: .tabBar)
+        .overlay(alignment: .bottom) {
+            if let placementHint, readAloud.state == .idle {
+                Text(placementHint)
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, DesignSystem.Spacing.l)
+                    .padding(.vertical, DesignSystem.Spacing.s)
+                    .compatGlass(.capsule)
+                    .padding(.horizontal, DesignSystem.Spacing.l)
+                    .padding(.bottom, DesignSystem.Spacing.xl)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(DesignSystem.Motion.snappy, value: placementHint)
         .overlay(alignment: .bottom) {
             if readAloud.state != .idle {
                 ReadAloudControls(aloud: readAloud)
@@ -235,7 +262,7 @@ struct ReaderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 // Flush the debounced annotation save first so the shared
                 // file includes an edit made a moment ago.
-                ShareLink(item: document.fileURL) {
+                ShareLink(item: document.shareItem, preview: document.sharePreview) {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .simultaneousGesture(TapGesture().onEnded {
@@ -402,20 +429,35 @@ struct ReaderView: View {
         .sheet(isPresented: $showingPaywall) {
             PaywallView(source: paywallSource)
         }
-        .alert("Add Text", isPresented: $showingAddText) {
-            TextField("Text to add", text: $newTextContent)
-            Button("Cancel", role: .cancel) { newTextContent = "" }
-            Button("Add") {
-                let value = newTextContent
-                newTextContent = ""
-                if !value.trimmingCharacters(in: .whitespaces).isEmpty {
-                    controller.addText(value)
+        .sheet(isPresented: $showingAddText) {
+            TextBoxSheet(isEditing: false, fontSize: controller.suggestedTextSize) { text, size, color in
+                if controller.addText(text, fontSize: size, color: color) != nil {
                     entitlements.recordUse(.editing)
                     AppAnalytics.annotation(.text)
+                    showPlacementHint("Drag the text to move it. Tap it to edit.")
                 }
             }
-        } message: {
-            Text("Text appears at the center of the current page. Tap and drag to reposition after adding.")
+        }
+        .sheet(item: $editingAnnotation) { item in
+            let annotation = item.annotation
+            if ReaderController.isStickyNote(annotation) {
+                StickyNoteSheet(
+                    text: annotation.contents ?? "",
+                    onSave: { controller.updateStickyNote(annotation, text: $0) },
+                    onDelete: { controller.removeAnnotation(annotation) }
+                )
+            } else {
+                TextBoxSheet(
+                    isEditing: true,
+                    text: annotation.contents ?? "",
+                    fontSize: annotation.font?.pointSize ?? controller.suggestedTextSize,
+                    color: TextBoxColor.closest(to: annotation.fontColor),
+                    onSave: { text, size, color in
+                        controller.updateText(annotation, content: text, fontSize: size, color: color)
+                    },
+                    onDelete: { controller.removeAnnotation(annotation) }
+                )
+            }
         }
         .alert("Add Sticky Note", isPresented: $showingNotePrompt) {
             TextField("Note text", text: $noteText)
@@ -425,9 +467,10 @@ struct ReaderView: View {
                 noteText = ""
                 controller.addStickyNote(text: text)
                 AppAnalytics.annotation(.stickyNote, [.option: text.isEmpty ? "empty" : "text"])
+                showPlacementHint("Note added in the margin. Tap it to open, drag it to move.")
             }
         } message: {
-            Text("Tap the note icon on the page to reveal the text later.")
+            Text("The note icon goes in the page margin. Tap it to read, edit or delete the note.")
         }
         .sheet(isPresented: $showingWatermarkSheet) {
             WatermarkView(preselected: document, analyticsSource: .reader)
@@ -460,6 +503,7 @@ struct ReaderView: View {
             // Speech would otherwise keep going (and keep other apps ducked)
             // after the reader is popped.
             readAloud.stop()
+            placementHintTask?.cancel()
             controller.flushSave()
             controller.disconnect()
         }
@@ -759,9 +803,18 @@ struct ReaderView: View {
         isPreparing = true
         let url = document.fileURL
         await DocumentStorage.ensureDownloaded(at: url)
-        let status = await Task.detached(priority: .userInitiated) { () -> Bool? in
-            guard let pdf = PDFDocument.opened(at: url) else { return nil }
-            return pdf.isLocked
+        let status = await Task.detached(priority: .userInitiated) { () async -> Bool? in
+            // A file that a tool or an import has only just written can take
+            // a moment to become readable, so give it a few short retries
+            // before declaring failure.
+            for attempt in 0..<4 {
+                if let pdf = PDFDocument.opened(at: url) {
+                    if pdf.isLocked { return true }
+                    if pdf.pageCount > 0 { return false }
+                }
+                if attempt < 3 { try? await Task.sleep(for: .milliseconds(300)) }
+            }
+            return nil
         }.value
         isPreparing = false
         guard let locked = status else {
@@ -800,6 +853,11 @@ struct ReaderView: View {
             return
         }
         DocumentPasswordStore.store(password, for: document.fileURL)
+        // A locked file is imported with no page count; fill it in now that
+        // the document can be read.
+        if document.pageCount != pdf.pageCount, pdf.pageCount > 0 {
+            document.pageCount = pdf.pageCount
+        }
         AppAnalytics.readerAction(.unlockPassword)
         isLocked = false
         passwordError = nil
@@ -817,12 +875,18 @@ struct ReaderView: View {
                 AppAnalytics.feature(.redact, source: AnalyticsSource.reader.rawValue, [.option: "apply"])
                 // The text layer changed: refresh the searchable text and
                 // the Library thumbnail so nothing redacted lingers in search.
-                if let pdf = PDFDocument.opened(at: document.fileURL) {
+                let url = document.fileURL
+                let refreshed = await Task.detached(priority: .userInitiated) { () -> (text: String?, pages: Int, size: Int64?, thumbnail: Data?)? in
+                    guard let pdf = PDFDocument.opened(at: url) else { return nil }
                     let body = pdf.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    document.ocrText = body.isEmpty ? nil : body
-                    document.pageCount = pdf.pageCount
-                    document.fileSize = (try? FileManager.default.attributesOfItem(atPath: document.fileURL.path)[.size] as? Int64) ?? document.fileSize
-                    document.thumbnailData = ThumbnailGenerator.persistableThumbnailData(at: document.fileURL)
+                    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64
+                    return (body.isEmpty ? nil : body, pdf.pageCount, size, ThumbnailGenerator.persistableThumbnailData(at: url))
+                }.value
+                if let refreshed {
+                    document.ocrText = refreshed.text
+                    document.pageCount = refreshed.pages
+                    document.fileSize = refreshed.size ?? document.fileSize
+                    document.thumbnailData = refreshed.thumbnail
                 }
                 redactionResultMessage = "Removed content under \(result.marksApplied) \(result.marksApplied == 1 ? "mark" : "marks") on \(result.pagesRedacted) \(result.pagesRedacted == 1 ? "page" : "pages")."
             } catch {
@@ -833,6 +897,16 @@ struct ReaderView: View {
     }
 
     private var readerTheme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .light }
+
+    private func showPlacementHint(_ message: String) {
+        placementHintTask?.cancel()
+        placementHint = message
+        placementHintTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            placementHint = nil
+        }
+    }
 
     private func startInk(source: AnalyticsSource) {
         guard let index = controller.currentPageIndex else { return }

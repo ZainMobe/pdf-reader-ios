@@ -50,7 +50,9 @@ struct ExportResultView: View {
     @State private var showingFilesExport = false
     @State private var checkmarkScale: CGFloat = 0.3
     @State private var checkmarkOpacity: Double = 0
-    @State private var contentOpacity: Double = 0
+    // Starts visible. Fading the whole result in from zero left the screen
+    // half transparent whenever the animation was interrupted.
+    @State private var contentOpacity: Double = 1
 
     var body: some View {
         ScrollView {

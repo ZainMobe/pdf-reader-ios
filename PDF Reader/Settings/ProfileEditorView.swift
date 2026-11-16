@@ -15,19 +15,59 @@ struct ProfileEditorView: View {
     @AppStorage(ProfileKeys.company) private var company = ""
     @AppStorage(ProfileKeys.jobTitle) private var jobTitle = ""
 
+    // What is typed, which can be invalid. Only a valid (or empty) value is
+    // stored, because the stored value is what the AI writes into real forms.
+    @State private var emailDraft = ""
+    @State private var phoneDraft = ""
+    @State private var didLoadDrafts = false
+
+    private var emailInvalid: Bool {
+        !emailDraft.trimmingCharacters(in: .whitespaces).isEmpty && !Self.isValidEmail(emailDraft)
+    }
+
+    private var phoneInvalid: Bool {
+        !phoneDraft.trimmingCharacters(in: .whitespaces).isEmpty && !Self.isValidPhone(phoneDraft)
+    }
+
+    static func isValidEmail(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        return trimmed.range(
+            of: #"^[A-Z0-9a-z._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    /// Digits with the usual separators, and between 6 and 15 digits in all.
+    static func isValidPhone(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        guard trimmed.range(of: #"^\+?[0-9 ()\-.]+$"#, options: .regularExpression) != nil else { return false }
+        let digits = trimmed.filter(\.isNumber).count
+        return (6...15).contains(digits)
+    }
+
     var body: some View {
         Form {
             Section("Personal") {
                 TextField("Full name", text: $fullName)
                     .textContentType(.name)
-                TextField("Email", text: $email)
+                TextField("Email", text: $emailDraft)
                     .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Phone", text: $phone)
+                if emailInvalid {
+                    Label("Enter a valid email address, like name@example.com", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                TextField("Phone", text: $phoneDraft)
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
+                if phoneInvalid {
+                    Label("Enter a phone number using digits, spaces, + or -", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
             Section("Address") {
                 TextField("Street address", text: $addressLine1)
@@ -50,7 +90,7 @@ struct ProfileEditorView: View {
                     .textContentType(.jobTitle)
             }
             Section {
-                Text("These fields are passed to the on-device AI when filling forms so it can autofill matching rows. The profile is stored locally and never leaves this device.")
+                Text("These fields are passed to the AI when filling forms so it can autofill matching rows. The profile is stored on this device. When Cloud AI is in use, the fields are sent with the form to generate suggestions.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -64,6 +104,20 @@ struct ProfileEditorView: View {
         }
         .navigationTitle("Auto-Fill Profile")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !didLoadDrafts else { return }
+            didLoadDrafts = true
+            emailDraft = email
+            phoneDraft = phone
+        }
+        .onChange(of: emailDraft) { _, typed in
+            let trimmed = typed.trimmingCharacters(in: .whitespaces)
+            email = (trimmed.isEmpty || Self.isValidEmail(trimmed)) ? trimmed : ""
+        }
+        .onChange(of: phoneDraft) { _, typed in
+            let trimmed = typed.trimmingCharacters(in: .whitespaces)
+            phone = (trimmed.isEmpty || Self.isValidPhone(trimmed)) ? trimmed : ""
+        }
         .trackScreen(.profileEditor)
         .onDisappear {
             let filled = [fullName, email, phone, addressLine1, city, country, company, jobTitle].filter { !$0.isEmpty }.count
@@ -80,6 +134,8 @@ struct ProfileEditorView: View {
         fullName = ""
         email = ""
         phone = ""
+        emailDraft = ""
+        phoneDraft = ""
         addressLine1 = ""
         addressLine2 = ""
         city = ""

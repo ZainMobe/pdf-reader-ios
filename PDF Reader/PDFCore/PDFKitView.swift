@@ -23,29 +23,46 @@ struct PDFKitView: UIViewRepresentable {
     var theme: ReaderTheme = .light
     /// Called on Apple Pencil double-tap or squeeze (Pencil Pro).
     var onPencilAction: (() -> Void)? = nil
+    /// Called when the user taps a sticky note or a text box they added.
+    var onAnnotationTapped: ((PDFAnnotation) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(onPencilAction: onPencilAction) }
 
     func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = ReaderPDFView()
         view.autoScales = true
         view.backgroundColor = theme.viewBackground
         ThemedPDFPage.theme = theme
-        view.document = themedDocument(at: url)
+        let document = themedDocument(at: url)
+        view.document = document
+        context.coordinator.loadedURL = document == nil ? nil : url
         let pencil = UIPencilInteraction()
         pencil.delegate = context.coordinator
         view.addInteraction(pencil)
         view.displayMode = displayMode
         view.displayDirection = displayDirection
         applyPageViewController(to: view)
+        context.coordinator.controller = controller
+        context.coordinator.onAnnotationTapped = onAnnotationTapped
+        context.coordinator.install(on: view)
         controller?.attach(pdfView: view, documentURL: url, documentID: documentID)
         return view
     }
 
     func updateUIView(_ view: PDFView, context: Context) {
         context.coordinator.onPencilAction = onPencilAction
-        if view.document?.documentURL != url {
-            view.document = themedDocument(at: url)
+        context.coordinator.onAnnotationTapped = onAnnotationTapped
+        context.coordinator.controller = controller
+        // Compare against the URL we loaded, not `document.documentURL`:
+        // PDFKit hands that back in its own form (resolved symlinks), and a
+        // mismatch there reloaded the document on every SwiftUI update.
+        // A view with no document at all (the first load failed because the
+        // file was still being written) retries here.
+        if context.coordinator.loadedURL != url || view.document == nil {
+            if let document = themedDocument(at: url) {
+                view.document = document
+                context.coordinator.loadedURL = url
+            }
         }
         if ThemedPDFPage.theme != theme || view.backgroundColor != theme.viewBackground {
             view.applyReaderTheme(theme)
@@ -65,15 +82,33 @@ struct PDFKitView: UIViewRepresentable {
         syncRedactionOverlay(on: view)
     }
 
+    /// Returns nil for a file that can't be read or has no pages yet, so the
+    /// caller keeps whatever it is already showing.
     private func themedDocument(at url: URL) -> PDFDocument? {
-        let document = PDFDocument.opened(at: url)
-        document?.delegate = ThemedDocumentDelegate.shared
+        guard let document = PDFDocument.opened(at: url) else { return nil }
+        guard document.isLocked || document.pageCount > 0 else { return nil }
+        document.delegate = ThemedDocumentDelegate.shared
         return document
     }
 
-    final class Coordinator: NSObject, UIPencilInteractionDelegate {
+    final class Coordinator: NSObject, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
         var onPencilAction: (() -> Void)?
+        var onAnnotationTapped: ((PDFAnnotation) -> Void)?
+        weak var controller: ReaderController?
+        weak var pdfView: PDFView?
+        /// The URL whose document is currently in the view.
+        var loadedURL: URL?
+
+        /// Annotation under the finger when the touch began. Hit-testing is
+        /// done at touch-down: by the time a pan is recognised the finger has
+        /// already moved off a small note icon.
+        private var touchedAnnotation: PDFAnnotation?
+        private var dragged: PDFAnnotation?
+        private var dragStartBounds: CGRect = .zero
+
         init(onPencilAction: (() -> Void)?) { self.onPencilAction = onPencilAction }
+
+        // MARK: Pencil
 
         func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
             // Respect the system preference: only act when the user chose an
@@ -85,6 +120,116 @@ struct PDFKitView: UIViewRepresentable {
         func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
             guard squeeze.phase == .ended, UIPencilInteraction.preferredSqueezeAction != .ignore else { return }
             onPencilAction?()
+        }
+
+        // MARK: Text boxes and sticky notes
+
+        /// Adds tap-to-open and drag-to-move for the annotations the user
+        /// creates in the Reader.
+        ///
+        /// PDFKit on iOS has no built-in way to open a note's popup or move a
+        /// free-text box, and its own text-selection gesture swallowed every
+        /// drag that started on one. Both recognisers here only accept touches
+        /// that begin on such an annotation, so scrolling, zooming, link taps
+        /// and text selection everywhere else behave exactly as before.
+        func install(on view: PDFView) {
+            pdfView = view
+
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            tap.delegate = self
+            tap.cancelsTouchesInView = false
+            view.addGestureRecognizer(tap)
+
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
+            drag.delegate = self
+            drag.maximumNumberOfTouches = 1
+            view.addGestureRecognizer(drag)
+        }
+
+        private func editableAnnotation(at location: CGPoint, in view: PDFView) -> PDFAnnotation? {
+            guard let page = view.page(for: location, nearest: false) else { return nil }
+            let point = view.convert(location, to: page)
+            // A small icon is hard to hit when the page is zoomed out, so the
+            // target grows to keep roughly a fingertip of slack on screen.
+            let slop = 12 / max(view.scaleFactor, 0.1)
+            for annotation in page.annotations.reversed() where ReaderController.isUserEditable(annotation) {
+                if annotation.bounds.insetBy(dx: -slop, dy: -slop).contains(point) {
+                    return annotation
+                }
+            }
+            return nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view = pdfView, controller?.isRedactingArea != true else { return false }
+            let hit = editableAnnotation(at: touch.location(in: view), in: view)
+            if gestureRecognizer is UIPanGestureRecognizer { touchedAnnotation = hit }
+            return hit != nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // The tap can coexist with PDFKit's own taps; the drag must own
+            // its touch so the page doesn't scroll underneath the box.
+            gestureRecognizer is UITapGestureRecognizer
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // PDFKit's scrolling and text selection wait for the drag. It only
+            // ever receives touches that start on a text box or note.
+            gestureRecognizer is UIPanGestureRecognizer
+        }
+
+        @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, let view = pdfView else { return }
+            guard let annotation = editableAnnotation(at: gesture.location(in: view), in: view) else { return }
+            onAnnotationTapped?(annotation)
+        }
+
+        @objc private func handleDrag(_ gesture: UIPanGestureRecognizer) {
+            guard let view = pdfView else { return }
+            switch gesture.state {
+            case .began:
+                guard let annotation = touchedAnnotation, annotation.page != nil else { return }
+                dragged = annotation
+                dragStartBounds = annotation.bounds
+                view.clearSelection()
+                Haptics.selection()
+            case .changed:
+                guard let annotation = dragged, let page = annotation.page else { return }
+                let location = gesture.location(in: view)
+                let translation = gesture.translation(in: view)
+                // Work in page space so the box tracks the finger at any zoom
+                // level and on rotated pages.
+                let start = view.convert(
+                    CGPoint(x: location.x - translation.x, y: location.y - translation.y),
+                    to: page
+                )
+                let now = view.convert(location, to: page)
+                var bounds = dragStartBounds.offsetBy(dx: now.x - start.x, dy: now.y - start.y)
+                // Keep the whole box on its page.
+                let limits = page.bounds(for: view.displayBox)
+                bounds.origin.x = min(max(bounds.origin.x, limits.minX), max(limits.minX, limits.maxX - bounds.width))
+                bounds.origin.y = min(max(bounds.origin.y, limits.minY), max(limits.minY, limits.maxY - bounds.height))
+                // Removing and re-adding is what makes PDFView redraw the
+                // annotation at its new position straight away.
+                page.removeAnnotation(annotation)
+                annotation.bounds = bounds
+                page.addAnnotation(annotation)
+            case .ended, .cancelled, .failed:
+                if let annotation = dragged, annotation.bounds != dragStartBounds {
+                    controller?.annotationDidMove(annotation)
+                }
+                dragged = nil
+                touchedAnnotation = nil
+            default:
+                break
+            }
         }
     }
 
@@ -108,6 +253,32 @@ struct PDFKitView: UIViewRepresentable {
     private func applyPageViewController(to view: PDFView) {
         let shouldUsePVC = (displayMode == .singlePage)
         view.usePageViewController(shouldUsePVC, withViewOptions: nil)
+    }
+}
+
+/// `PDFView` that re-fits its pages the first time it is given a real size.
+///
+/// PDFView works out its auto-scale when the document is assigned. SwiftUI
+/// creates the view with a zero frame, and when the Reader is pushed while
+/// its tab is still off screen that zero frame can outlive the assignment:
+/// the fit is then computed against an empty rect and the view shows its
+/// background with no pages. Re-applying auto-scale once the bounds are real
+/// makes the pages appear regardless of when the document arrived.
+final class ReaderPDFView: PDFView {
+    private var lastLaidOutSize: CGSize = .zero
+    private var refitAttempts = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        let hadNoSize = lastLaidOutSize.width <= 1 || lastLaidOutSize.height <= 1
+        lastLaidOutSize = size
+        let scaleIsBroken = !scaleFactor.isFinite || scaleFactor <= 0
+        guard document != nil, hadNoSize || (scaleIsBroken && refitAttempts < 3) else { return }
+        if scaleIsBroken { refitAttempts += 1 }
+        autoScales = true
+        layoutDocumentView()
     }
 }
 

@@ -12,6 +12,9 @@ struct CompressView: View {
     @State private var selectedDoc: Document?
     @State private var quality: PDFOperations.CompressionQuality = .medium
     @State private var isWorking = false
+    /// 0...1 while pages are being rasterised.
+    @State private var progress: Double = 0
+    @State private var workTask: Task<Void, Never>?
     @State private var error: String?
     @State private var success: ToolSuccessResult?
 
@@ -76,7 +79,7 @@ struct CompressView: View {
                                     VStack(alignment: .leading) {
                                         Text(doc.title)
                                             .foregroundStyle(.primary)
-                                        Text("\(doc.pageCount) pages")
+                                        Text("\(doc.pageCountLabel)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -91,15 +94,17 @@ struct CompressView: View {
                     }
                 }
                 Section {
-                    Text("Compression rasterizes each page through JPEG. Selectable text, annotations, and form fields are flattened in the compressed copy.")
+                    Text("Compression rasterizes each page through JPEG. Selectable text, annotations, and form fields are flattened in the compressed copy. It helps most with scanned and photo-heavy PDFs; if the quality you pick would not shrink the file, the next smaller one is used instead.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isWorking)
+                    Button("Cancel") {
+                        workTask?.cancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Compress") { apply() }
@@ -109,10 +114,22 @@ struct CompressView: View {
             }
             .overlay {
                 if isWorking {
-                    VStack(spacing: DesignSystem.Spacing.s) {
-                        ProgressView()
-                        Text("Compressing…")
-                            .font(.subheadline)
+                    VStack(spacing: DesignSystem.Spacing.m) {
+                        if progress > 0 {
+                            ProgressView(value: progress)
+                                .frame(width: 200)
+                            Text("Compressing… \(Int(progress * 100))%")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                        } else {
+                            ProgressView()
+                            Text("Checking how much can be saved…")
+                                .font(.subheadline)
+                        }
+                        Button("Cancel", role: .cancel) {
+                            workTask?.cancel()
+                        }
+                        .font(.subheadline)
                     }
                     .padding(DesignSystem.Spacing.xl)
                     .compatGlass(.rect(DesignSystem.Radius.medium))
@@ -132,16 +149,26 @@ struct CompressView: View {
     }
 
     private func apply() {
-        guard let doc = selectedDoc else { return }
-        let originalSize = doc.fileSize
+        guard let doc = selectedDoc, !isWorking else { return }
+        let chosen = quality
         isWorking = true
+        progress = 0
         let started = Date()
-        // Defer one frame so the progress overlay renders before the
-        // synchronous compression starts.
-        DispatchQueue.main.async {
-            do {
-                let compressed = try PDFOperations.compress(doc, quality: quality, in: modelContext)
+        // The work runs on a background thread; this task only waits for it,
+        // so the progress bar and the Cancel button stay live throughout.
+        workTask = Task {
+            defer {
                 isWorking = false
+                workTask = nil
+            }
+            await DocumentStorage.ensureDownloaded(at: doc.fileURL)
+            do {
+                let result = try await PDFOperations.compress(doc, quality: chosen, in: modelContext) { value in
+                    Task { @MainActor in progress = value }
+                }
+                try? modelContext.save()
+                let compressed = result.document
+                let originalSize = result.originalSize
                 let saved = max(0, originalSize - compressed.fileSize)
                 let pct = originalSize > 0
                     ? Int((Double(saved) / Double(originalSize)) * 100)
@@ -149,19 +176,24 @@ struct CompressView: View {
                 let from = ByteCountFormatter.string(fromByteCount: originalSize, countStyle: .file)
                 let to = ByteCountFormatter.string(fromByteCount: compressed.fileSize, countStyle: .file)
                 AppAnalytics.toolCompleted(.compress, startedAt: started, pageCount: compressed.pageCount, [
-                    .option: String(describing: quality),
+                    .option: String(describing: result.used),
                     .savedPercent: pct,
                     .sizeBucket: AppAnalytics.sizeBucket(bytes: originalSize),
                 ])
+                var summary = "\(pct)% smaller: \(from) to \(to)"
+                if result.used != chosen {
+                    summary += ". \(result.used.displayName) was used because \(chosen.displayName) would not have made this file smaller."
+                }
                 success = ToolSuccessResult(
                     title: "PDF Compressed",
-                    summary: "\(pct)% smaller — \(from) → \(to)",
+                    summary: summary,
                     documents: [compressed]
                 )
+            } catch is CancellationError {
+                // Cancelled by the user: nothing was written.
             } catch {
                 AppAnalytics.toolFailed(.compress, error: error)
                 self.error = error.localizedDescription
-                isWorking = false
             }
         }
     }

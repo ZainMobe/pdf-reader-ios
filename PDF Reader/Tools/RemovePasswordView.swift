@@ -166,13 +166,13 @@ struct RemovePasswordView: View {
         guard let doc = selectedDoc, !password.isEmpty else { return }
         isWorking = true
         let started = Date()
-        // Defer one frame so the progress overlay renders before the
-        // synchronous rewrite starts.
-        DispatchQueue.main.async {
+        let typed = password
+        Task {
             do {
-                let unlocked = try PDFOperations.removePassword(
-                    doc, password: password, in: modelContext
+                let unlocked = try await PDFOperations.removePassword(
+                    doc, password: typed, in: modelContext
                 )
+                try? modelContext.save()
                 isWorking = false
                 protectedIDs.remove(doc.id)
                 password = ""
