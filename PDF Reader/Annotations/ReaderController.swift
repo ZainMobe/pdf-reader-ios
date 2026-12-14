@@ -741,7 +741,8 @@ final class ReaderController {
             reloaded?.delegate = ThemedDocumentDelegate.shared
             if let reloaded { activeDocument = reloaded }
             pdfView.document = reloaded
-            if let currentIndex, let page = pdfView.document?.page(at: min(currentIndex, (pdfView.document?.pageCount ?? 1) - 1)) {
+            if let currentIndex, let count = pdfView.document?.pageCount, count > 0,
+               let page = pdfView.document?.page(at: min(currentIndex, count - 1)) {
                 pdfView.go(to: page)
             }
         }
