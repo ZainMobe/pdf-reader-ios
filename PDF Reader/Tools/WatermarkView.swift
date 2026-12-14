@@ -40,6 +40,7 @@ struct WatermarkView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolWatermark)
     }
 
@@ -131,7 +132,7 @@ struct WatermarkView: View {
     }
 
     private func apply() {
-        guard let doc = selectedDoc else { return }
+        guard let doc = selectedDoc, !isWorking else { return }
         let trimmed = watermarkText.trimmingCharacters(in: .whitespacesAndNewlines)
         let alpha = opacity
         isWorking = true
@@ -147,6 +148,7 @@ struct WatermarkView: View {
                     in: modelContext
                 )
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 AppAnalytics.toolCompleted(.watermark, startedAt: started, pageCount: stamped.pageCount, [.source: analyticsSource.rawValue])
                 success = ToolSuccessResult(
                     title: "Watermark Added",

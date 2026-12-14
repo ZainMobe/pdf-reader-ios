@@ -120,7 +120,7 @@ private struct SignatureRow: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 80, height: 40)
-                    .background(.tertiary, in: RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
             } else {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.small)
                     .fill(.tertiary)

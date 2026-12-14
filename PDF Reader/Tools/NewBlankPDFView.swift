@@ -32,6 +32,7 @@ struct NewBlankPDFView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isCreating)
         .trackScreen(.toolNewBlank)
     }
 
@@ -53,7 +54,7 @@ struct NewBlankPDFView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismiss() }.disabled(isCreating)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Create") { create() }
@@ -96,8 +97,7 @@ struct NewBlankPDFView: View {
             success = ToolSuccessResult(
                 title: "Blank PDF Created",
                 summary: "\(blank.pageCount) \(blank.pageCount == 1 ? "page" : "pages") · \(pageSize.displayName)",
-                documents: [blank],
-                meteredFeature: nil
+                documents: [blank]
             )
         } catch {
             AppAnalytics.toolFailed(.newBlank, error: error)

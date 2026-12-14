@@ -126,18 +126,53 @@ nonisolated enum WordExporter {
         var isScan: Bool
         /// Text of a diagonal watermark found on the page, if any.
         var watermark: String? = nil
+        var displayTextBounds: CGRect? = nil
     }
 
     enum ExportFailure: Error { case nothingToExport }
 
+    static func isRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (0x0590...0x08FF).contains(v) || (0xFB1D...0xFDFF).contains(v) || (0xFE70...0xFEFF).contains(v)
+            || (0x10800...0x10FFF).contains(v) || (0x1E800...0x1EFFF).contains(v)
+    }
+
+    static func containsRTL(_ text: String) -> Bool {
+        text.unicodeScalars.contains { isRightToLeft($0) }
+    }
+
+    static func isPredominantlyRTL(_ text: String) -> Bool {
+        var rtl = 0
+        var ltr = 0
+        for scalar in text.unicodeScalars {
+            if isRightToLeft(scalar) {
+                rtl += 1
+            } else if scalar.properties.isAlphabetic {
+                ltr += 1
+            }
+        }
+        return rtl > 0 && rtl >= ltr
+    }
+
     // MARK: - Entry point
 
     static func docx(from pdf: PDFDocument, title: String, options: Options = Options()) throws -> Data {
+        var pageLines: [[Line]] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index) else {
+                pageLines.append([])
+                continue
+            }
+            autoreleasepool {
+                pageLines.append(extractLines(page: page, box: page.bounds(for: .cropBox)))
+            }
+        }
+        let watermarks = recurringWatermarks(in: pageLines)
         var pages: [PageContent] = []
         for index in 0..<pdf.pageCount {
             guard let page = pdf.page(at: index) else { continue }
             autoreleasepool {
-                pages.append(analyze(page: page, options: options))
+                pages.append(analyze(page: page, lines: pageLines[index], watermarks: watermarks, options: options))
             }
         }
         guard pages.contains(where: { !$0.blocks.isEmpty }) else { throw ExportFailure.nothingToExport }
@@ -147,24 +182,54 @@ nonisolated enum WordExporter {
     // MARK: - Page analysis
 
     static func analyze(page: PDFPage, options: Options) -> PageContent {
-        let box = page.bounds(for: .cropBox)
-        let rotation = ((page.rotation % 360) + 360) % 360
-        let displaySize = (rotation == 90 || rotation == 270)
-            ? CGSize(width: box.height, height: box.width)
-            : box.size
+        let lines = extractLines(page: page, box: page.bounds(for: .cropBox))
+        return analyze(page: page, lines: lines, watermarks: recurringWatermarks(in: [lines]), options: options)
+    }
 
-        var lines = extractLines(page: page, box: box)
+    static let maxWatermarkLinesPerPage = 3
+
+    static func watermarkCandidate(_ line: Line, bodySize: CGFloat) -> String? {
+        guard line.isRotated else { return nil }
+        let text = line.text.trimmingCharacters(in: .whitespaces)
+        guard text.filter({ !$0.isWhitespace }).count >= 4 else { return nil }
+        guard line.dominantSize >= max(bodySize * 1.5, 18) else { return nil }
+        return text
+    }
+
+    static func recurringWatermarks(in pageLines: [[Line]]) -> Set<String> {
+        var counts: [String: Int] = [:]
+        for lines in pageLines {
+            let bodySize = bodyFontSize(of: lines.filter { !$0.isRotated })
+            let found = Set(lines.compactMap { watermarkCandidate($0, bodySize: bodySize) })
+            for text in found { counts[text, default: 0] += 1 }
+        }
+        let pagesWithText = max(pageLines.filter { !$0.isEmpty }.count, 1)
+        return Set(counts.filter { $0.value * 2 > pagesWithText }.map(\.key))
+    }
+
+    static func analyze(page: PDFPage, lines extracted: [Line], watermarks: Set<String>, options: Options) -> PageContent {
+        let box = page.bounds(for: .cropBox)
+        let displaySize = page.displaySize(for: .cropBox)
+
+        var lines = extracted
 
         // A watermark is angled text laid over the page. Left in, it came out
         // as an enormous ordinary paragraph ("CONFIDENTI / AL") on top of the
         // real content. Take it out of the body and carry it across as a
         // proper Word watermark instead (see `WordWriter.watermarkHeaderXML`).
-        let rotated = lines.filter(\.isRotated)
-        lines.removeAll(where: \.isRotated)
-        let watermark = rotated
-            .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
-            .map { $0.text.trimmingCharacters(in: .whitespaces) }
-            .flatMap { $0.count >= 2 ? $0 : nil }
+        let uprightSize = bodyFontSize(of: lines.filter { !$0.isRotated })
+        let marked = lines.indices.filter { index in
+            watermarkCandidate(lines[index], bodySize: uprightSize).map { watermarks.contains($0) } ?? false
+        }
+        var watermark: String?
+        if !marked.isEmpty, marked.count <= maxWatermarkLinesPerPage, marked.count < lines.count {
+            watermark = marked
+                .map { lines[$0] }
+                .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+                .map { $0.text.trimmingCharacters(in: .whitespaces) }
+            let removed = Set(marked)
+            lines = extracted.indices.filter { !removed.contains($0) }.map { extracted[$0] }
+        }
 
         for i in lines.indices { insertColumnTabs(into: &lines[i], page: page) }
 
@@ -208,6 +273,7 @@ nonisolated enum WordExporter {
 
         let textBounds = lines.reduce(CGRect.null) { $0.union($1.bounds) }
         let bodySize = bodyFontSize(of: lines)
+        let displayTextBounds = textBounds.isNull ? nil : page.displayRect(fromPage: textBounds, box: .cropBox)
 
         // Group paragraphs per column so lines that share a baseline across
         // two columns aren't treated as alternating paragraphs.
@@ -231,7 +297,7 @@ nonisolated enum WordExporter {
         }
 
         let ordered = readingOrder(blocks, layout: layout)
-        return PageContent(box: box, displaySize: displaySize, blocks: ordered, textBounds: textBounds.isNull ? nil : textBounds, isScan: false, watermark: watermark)
+        return PageContent(box: box, displaySize: displaySize, blocks: ordered, textBounds: textBounds.isNull ? nil : textBounds, isScan: false, watermark: watermark, displayTextBounds: displayTextBounds)
     }
 
     // MARK: Text lines
@@ -316,15 +382,35 @@ nonisolated enum WordExporter {
             // set at an angle has a bounding box far taller than that: a
             // 45-degree watermark is roughly as tall as it is long.
             let glyphCount = cleaned.filter { !$0.isWhitespace }.count
-            let isRotated: Bool
-            if reportedFontSize > 0 {
-                isRotated = glyphCount >= 2 && bounds.height > reportedFontSize * 2.2
-            } else {
-                isRotated = glyphCount >= 6 && bounds.width / bounds.height < 1.6
-            }
+            let fontSize = reportedFontSize > 0 ? reportedFontSize : bounds.height * 0.8
+            let isRotated = glyphCount >= 2
+                && page.displayRect(fromPage: bounds, box: .cropBox).height > fontSize * 2.2
+                && glyphsClimb(selection, on: page, fontSize: fontSize)
             lines.append(Line(bounds: bounds, runs: runs, isRotated: isRotated))
         }
         return lines
+    }
+
+    static func glyphsClimb(_ selection: PDFSelection, on page: PDFPage, fontSize: CGFloat) -> Bool {
+        guard selection.numberOfTextRanges(on: page) > 0 else { return false }
+        let range = selection.range(at: 0, on: page)
+        let total = page.numberOfCharacters
+        guard range.location != NSNotFound, range.location >= 0, range.length >= 2,
+              range.length <= total - range.location else { return false }
+        var first: CGRect?
+        var last: CGRect?
+        for index in range.location..<(range.location + range.length) {
+            let rect = page.characterBounds(at: index)
+            guard rect.width > 0.1, rect.height > 0.1 else { continue }
+            if first == nil { first = rect }
+            last = rect
+        }
+        guard let first, let last else { return false }
+        let start = page.displayPoint(fromPage: CGPoint(x: first.midX, y: first.midY), box: .cropBox)
+        let end = page.displayPoint(fromPage: CGPoint(x: last.midX, y: last.midY), box: .cropBox)
+        let dx = abs(end.x - start.x)
+        let dy = abs(end.y - start.y)
+        return dy > max(fontSize, 1) * 2 && dy > dx * 0.4
     }
 
     private static func makeRun(text: String, font: UIFont?, color: UIColor?, fallbackSize: CGFloat) -> Run {
@@ -682,7 +768,9 @@ nonisolated enum WordExporter {
         }
 
         // Tab stops: union of the column gaps in the paragraph's lines,
-        // relative to the paragraph's left edge, de-duplicated within 4pt.
+        // de-duplicated within 4pt. Word measures them from the margin, so
+        // the paragraph's own indent is added back.
+        let firstLineStart = max(paragraph.leftIndentPt - paragraph.hangingIndentPt, 0)
         var stops: [CGFloat] = []
         for line in lines {
             for x in line.tabPositions {
@@ -691,7 +779,7 @@ nonisolated enum WordExporter {
                 if !stops.contains(where: { abs($0 - rel) < 4 }) { stops.append(rel) }
             }
         }
-        paragraph.tabStopsPt = stops.sorted()
+        paragraph.tabStopsPt = stops.sorted().map { $0 + firstLineStart }
 
         if headingLevel != nil { paragraph.spaceBeforePt = bodySize * 0.8 }
         return paragraph
@@ -904,23 +992,51 @@ nonisolated enum WordExporter {
         private static let emuPerPoint: CGFloat = 12_700
         private static let twipsPerPoint: CGFloat = 20
 
-        func build() -> Data {
-            // Section geometry from the first page and the tightest text
-            // margins seen across the document (clamped to sane values).
-            let first = pages.first
-            let pageSize = first?.displaySize ?? CGSize(width: 612, height: 792)
+        nonisolated struct Section {
+            var size: CGSize
+            var pageIndices: [Int]
             var margins = UIEdgeInsets(top: 72, left: 72, bottom: 72, right: 72)
-            let textPages = pages.filter { $0.textBounds != nil }
-            if !textPages.isEmpty {
-                let left = textPages.map { $0.textBounds!.minX - $0.box.minX }.min() ?? 72
-                let right = textPages.map { $0.box.maxX - $0.textBounds!.maxX }.min() ?? 72
-                let top = textPages.map { $0.box.maxY - $0.textBounds!.maxY }.min() ?? 72
-                let bottom = textPages.map { $0.textBounds!.minY - $0.box.minY }.min() ?? 72
-                func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 36), 108) }
-                margins = UIEdgeInsets(top: clamp(top), left: clamp(left), bottom: clamp(bottom), right: clamp(right))
+        }
+
+        func makeSections() -> [Section] {
+            var result: [Section] = []
+            for (index, page) in pages.enumerated() {
+                let size = CGSize(width: page.displaySize.width.rounded(), height: page.displaySize.height.rounded())
+                if let last = result.indices.last, result[last].size == size {
+                    result[last].pageIndices.append(index)
+                } else {
+                    result.append(Section(size: size, pageIndices: [index]))
+                }
             }
-            let contentWidth = max(pageSize.width - margins.left - margins.right, 144)
-            let contentHeight = max(pageSize.height - margins.top - margins.bottom, 144)
+            if result.isEmpty { result = [Section(size: CGSize(width: 612, height: 792), pageIndices: [])] }
+            // Section geometry from its pages' size and the tightest text
+            // margins seen across them (clamped to sane values), measured
+            // as the reader sees the page.
+            for i in result.indices {
+                let size = result[i].size
+                let bounds = result[i].pageIndices.compactMap { pages[$0].displayTextBounds }
+                guard !bounds.isEmpty else { continue }
+                let left = bounds.map(\.minX).min() ?? 72
+                let right = bounds.map { size.width - $0.maxX }.min() ?? 72
+                let top = bounds.map { size.height - $0.maxY }.min() ?? 72
+                let bottom = bounds.map(\.minY).min() ?? 72
+                func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 36), 108) }
+                result[i].margins = UIEdgeInsets(top: clamp(top), left: clamp(left), bottom: clamp(bottom), right: clamp(right))
+            }
+            return result
+        }
+
+        private func sectionXML(_ section: Section, headerReference: String) -> String {
+            let pgW = Int(section.size.width * Self.twipsPerPoint)
+            let pgH = Int(section.size.height * Self.twipsPerPoint)
+            let orient = section.size.width > section.size.height ? " w:orient=\"landscape\"" : ""
+            let m = section.margins
+            return "<w:sectPr>\(headerReference)<w:pgSz w:w=\"\(pgW)\" w:h=\"\(pgH)\"\(orient)/><w:pgMar w:top=\"\(Int(m.top * Self.twipsPerPoint))\" w:right=\"\(Int(m.right * Self.twipsPerPoint))\" w:bottom=\"\(Int(m.bottom * Self.twipsPerPoint))\" w:left=\"\(Int(m.left * Self.twipsPerPoint))\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+        }
+
+        func build() -> Data {
+            let sections = makeSections()
+            let pageSize = sections[0].size
 
             var body = ""
             var media: [(name: String, data: Data)] = []
@@ -938,34 +1054,37 @@ nonisolated enum WordExporter {
                 relationships += "<Relationship Id=\"rIdHeader1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>"
             }
 
-            for (pageIndex, page) in pages.enumerated() {
-                for block in page.blocks {
-                    switch block {
-                    case .paragraph(let paragraph):
-                        body += paragraphXML(paragraph, page: page, margins: margins)
-                    case .figure(let figure):
-                        pictureIndex += 1
-                        let name = "image\(pictureIndex).\(figure.fileExtension)"
-                        let relID = "rIdImg\(pictureIndex)"
-                        media.append((name, figure.data))
-                        relationships += """
-                        <Relationship Id="\(relID)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/\(name)"/>
-                        """
-                        let size = page.isScan ? page.displaySize : figure.rect.size
-                        body += pictureXML(relID: relID, index: pictureIndex, sizePt: size, maxWidth: contentWidth, maxHeight: contentHeight, centered: !page.isScan)
+            for (sectionIndex, section) in sections.enumerated() {
+                let margins = section.margins
+                let contentWidth = max(section.size.width - margins.left - margins.right, 144)
+                let contentHeight = max(section.size.height - margins.top - margins.bottom, 144)
+                for (position, pageIndex) in section.pageIndices.enumerated() {
+                    let page = pages[pageIndex]
+                    for block in page.blocks {
+                        switch block {
+                        case .paragraph(let paragraph):
+                            body += paragraphXML(paragraph, page: page, margins: margins)
+                        case .figure(let figure):
+                            pictureIndex += 1
+                            let name = "image\(pictureIndex).\(figure.fileExtension)"
+                            let relID = "rIdImg\(pictureIndex)"
+                            media.append((name, figure.data))
+                            relationships += """
+                            <Relationship Id="\(relID)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/\(name)"/>
+                            """
+                            let size = page.isScan ? page.displaySize : figure.rect.size
+                            body += pictureXML(relID: relID, index: pictureIndex, sizePt: size, maxWidth: contentWidth, maxHeight: contentHeight, centered: !page.isScan)
+                        }
+                    }
+                    if position < section.pageIndices.count - 1 {
+                        body += "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"
                     }
                 }
-                if pageIndex < pages.count - 1 {
-                    body += "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"
+                if sectionIndex < sections.count - 1 {
+                    body += "<w:p><w:pPr>\(sectionXML(section, headerReference: headerReference))</w:pPr></w:p>"
                 }
             }
-
-            let pgW = Int(pageSize.width * Self.twipsPerPoint)
-            let pgH = Int(pageSize.height * Self.twipsPerPoint)
-            let orient = pageSize.width > pageSize.height ? " w:orient=\"landscape\"" : ""
-            let sectPr = """
-            <w:sectPr>\(headerReference)<w:pgSz w:w="\(pgW)" w:h="\(pgH)"\(orient)/><w:pgMar w:top="\(Int(margins.top * Self.twipsPerPoint))" w:right="\(Int(margins.right * Self.twipsPerPoint))" w:bottom="\(Int(margins.bottom * Self.twipsPerPoint))" w:left="\(Int(margins.left * Self.twipsPerPoint))" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>
-            """
+            let sectPr = sectionXML(sections[sections.count - 1], headerReference: headerReference)
 
             let zip = ZipArchive.Writer()
             zip.add("[Content_Types].xml", data: Data("""
@@ -1065,21 +1184,25 @@ nonisolated enum WordExporter {
         // MARK: Paragraphs
 
         private func paragraphXML(_ paragraph: Paragraph, page: PageContent, margins: UIEdgeInsets) -> String {
+            let isRTL = WordExporter.isPredominantlyRTL(paragraph.lines.map(\.text).joined(separator: " "))
             var pPr = ""
             if let level = paragraph.headingLevel {
                 pPr += "<w:pStyle w:val=\"Heading\(min(max(level, 1), 3))\"/>"
             }
-            if !paragraph.tabStopsPt.isEmpty {
+            if !isRTL, !paragraph.tabStopsPt.isEmpty {
                 pPr += "<w:tabs>"
                 for stop in paragraph.tabStopsPt.prefix(20) {
                     pPr += "<w:tab w:val=\"left\" w:pos=\"\(Int(stop * Self.twipsPerPoint))\"/>"
                 }
                 pPr += "</w:tabs>"
             }
+            if isRTL {
+                pPr += "<w:bidi/>"
+            }
             if paragraph.spaceBeforePt > 0 {
                 pPr += "<w:spacing w:before=\"\(Int(paragraph.spaceBeforePt * Self.twipsPerPoint))\"/>"
             }
-            if paragraph.leftIndentPt > 0 || paragraph.hangingIndentPt > 0 {
+            if !isRTL, paragraph.leftIndentPt > 0 || paragraph.hangingIndentPt > 0 {
                 var ind = "<w:ind"
                 if paragraph.leftIndentPt > 0 { ind += " w:left=\"\(Int(paragraph.leftIndentPt * Self.twipsPerPoint))\"" }
                 if paragraph.hangingIndentPt > 0 { ind += " w:hanging=\"\(Int(paragraph.hangingIndentPt * Self.twipsPerPoint))\"" }
@@ -1088,7 +1211,7 @@ nonisolated enum WordExporter {
             }
             switch paragraph.alignment {
             case .center: pPr += "<w:jc w:val=\"center\"/>"
-            case .right: pPr += "<w:jc w:val=\"right\"/>"
+            case .right: if !isRTL { pPr += "<w:jc w:val=\"right\"/>" }
             case .left: break
             }
 
@@ -1127,12 +1250,12 @@ nonisolated enum WordExporter {
 
             var xml = "<w:p>"
             if !pPr.isEmpty { xml += "<w:pPr>\(pPr)</w:pPr>" }
-            for run in runs { xml += runXML(run, isHeading: paragraph.headingLevel != nil) }
+            for run in runs { xml += runXML(run, isHeading: paragraph.headingLevel != nil, rightToLeft: isRTL && WordExporter.containsRTL(run.text)) }
             xml += "</w:p>"
             return xml
         }
 
-        private func runXML(_ run: Run, isHeading: Bool) -> String {
+        private func runXML(_ run: Run, isHeading: Bool, rightToLeft: Bool = false) -> String {
             var rPr = ""
             let family = Self.wordFontFamily(for: run.fontName)
             rPr += "<w:rFonts w:ascii=\"\(family)\" w:hAnsi=\"\(family)\" w:cs=\"\(family)\"/>"
@@ -1141,6 +1264,7 @@ nonisolated enum WordExporter {
             if let hex = Run.hex(run.color) { rPr += "<w:color w:val=\"\(hex)\"/>" }
             let halfPoints = Int(min(max((run.size * 2).rounded(), 12), 288))
             rPr += "<w:sz w:val=\"\(halfPoints)\"/><w:szCs w:val=\"\(halfPoints)\"/>"
+            if rightToLeft { rPr += "<w:rtl/>" }
 
             // Tabs are their own elements in WordprocessingML.
             var xml = ""

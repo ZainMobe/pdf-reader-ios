@@ -127,7 +127,7 @@ struct ToolsHomeView: View {
                     Button {
                         gated(.pageNumbers)
                     } label: {
-                        proRow("Add Page Numbers", systemImage: "number", subtitle: "N / Total in the bottom-right")
+                        proRow("Add Page Numbers", systemImage: "number", subtitle: "Choose the format, position and first number")
                     }
                     .buttonStyle(.plain)
                 }
@@ -243,8 +243,8 @@ struct ToolsHomeView: View {
     }
 
     /// Opens a Pro tool sheet if the user may use it. The free-tier use is
-    /// recorded by `ToolSuccessView` once the tool actually produces output,
-    /// so opening a sheet and cancelling costs nothing.
+    /// recorded by each tool when its output is saved to the Library, so
+    /// opening a sheet and cancelling costs nothing.
     private func gated(_ sheet: ToolSheet) {
         if entitlements.canUse(.tool) {
             activeSheet = sheet

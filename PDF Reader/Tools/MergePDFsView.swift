@@ -33,6 +33,7 @@ struct MergePDFsView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolMerge)
     }
 
@@ -170,16 +171,21 @@ struct MergePDFsView: View {
                 await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             }
             do {
-                let merged = try await PDFOperations.merge(sources, title: finalTitle, in: modelContext)
+                let outcome = try await PDFOperations.merge(sources, title: finalTitle, in: modelContext)
+                let merged = outcome.document
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 AppAnalytics.toolCompleted(.merge, startedAt: started, pageCount: merged.pageCount, fileCount: sourceCount)
+                var summary = "Combined \(sourceCount) documents into 1, \(merged.pageCount) pages total"
+                if let protectedTitle = outcome.protectionSourceTitle {
+                    summary += " " + String(localized: "The merged PDF uses the password and permissions of \u{201C}\(protectedTitle)\u{201D}.")
+                }
                 success = ToolSuccessResult(
                     title: "PDFs Merged",
-                    summary: "Combined \(sourceCount) documents into 1, \(merged.pageCount) pages total",
+                    summary: summary,
                     documents: [merged]
                 )
             } catch is CancellationError {
-                // The sheet went away mid-run; nothing was written.
             } catch {
                 AppAnalytics.toolFailed(.merge, error: error)
                 self.error = error.localizedDescription

@@ -8,6 +8,7 @@ struct FlattenPDFView: View {
 
     @State private var selectedDoc: Document?
     @State private var replaceOriginal = false
+    @State private var showingReplaceConfirm = false
     @State private var isWorking = false
     @State private var error: String?
     @State private var success: ToolSuccessResult?
@@ -36,7 +37,13 @@ struct FlattenPDFView: View {
                 } else {
                     ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.disabled(isWorking) }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Flatten") { apply() }
+                        Button("Flatten") {
+                            if replaceOriginal {
+                                showingReplaceConfirm = true
+                            } else {
+                                apply()
+                            }
+                        }
                             .compatGlassButtonStyle(prominent: true)
                             .disabled(selectedDoc == nil || isWorking)
                     }
@@ -52,17 +59,32 @@ struct FlattenPDFView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .confirmationDialog(
+                "Replace the original?",
+                isPresented: $showingReplaceConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Flatten and Delete Original", role: .destructive) { apply() }
+                Button("Keep Both Copies") {
+                    replaceOriginal = false
+                    apply()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The original, with its editable annotations and form fields, is deleted from this device and iCloud. This can't be undone.")
+            }
             .alert("Couldn't flatten", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: {
                 Text(error ?? "")
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolFlatten)
     }
 
     private func apply() {
-        guard let doc = selectedDoc else { return }
+        guard let doc = selectedDoc, !isWorking else { return }
         isWorking = true
         let replace = replaceOriginal
         let started = Date()
@@ -70,8 +92,9 @@ struct FlattenPDFView: View {
             defer { isWorking = false }
             await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             do {
-                let result = try PDFOperations.flatten(doc, replaceOriginal: replace, in: modelContext)
+                let result = try await PDFOperations.flatten(doc, replaceOriginal: replace, in: modelContext)
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 AppAnalytics.toolCompleted(.flatten, startedAt: started, pageCount: result.pageCount, [.value: replace ? "replace" : "copy"])
                 success = ToolSuccessResult(
                     title: "PDF Flattened",

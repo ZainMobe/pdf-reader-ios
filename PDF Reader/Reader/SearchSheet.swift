@@ -21,7 +21,7 @@ struct SearchSheet: View {
 
     nonisolated private static let maxResults = 200
 
-    struct Match: Identifiable {
+    nonisolated struct Match: Identifiable, Sendable {
         let id = UUID()
         let pageIndex: Int
         let snippet: AttributedString
@@ -122,30 +122,32 @@ struct SearchSheet: View {
     private func runSearch() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let pdf else {
+            searchTask?.cancel()
             results = []
+            isSearching = false
             hasSearched = !trimmed.isEmpty
             return
         }
         isSearching = true
         hasSearched = true
 
-        // One search at a time: `findString` on a shared PDFDocument isn't
-        // safe to run concurrently, and a slow earlier search must not
-        // overwrite the results of a newer query.
-        searchTask?.cancel()
+        // One search at a time: the page text of a shared PDFDocument isn't
+        // safe to read concurrently, and a slow earlier search must not
+        // overwrite the results of a newer query. The previous search is
+        // cancelled and awaited before this one touches the document.
+        let previous = searchTask
+        previous?.cancel()
         searchTask = Task {
-            let matches = await Task.detached(priority: .userInitiated) { () -> [Match] in
-                let selections = pdf.findString(trimmed, withOptions: .caseInsensitive)
-                let limited = selections.prefix(Self.maxResults)
-                return limited.compactMap { selection -> Match? in
-                    if Task.isCancelled { return nil }
-                    guard let page = selection.pages.first else { return nil }
-                    let pageIndex = pdf.index(for: page)
-                    guard pageIndex >= 0 else { return nil }
-                    let snippet = Self.makeSnippet(for: selection, in: page, query: trimmed)
-                    return Match(pageIndex: pageIndex, snippet: snippet, bounds: selection.bounds(for: page))
-                }
-            }.value
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) { () -> [Match] in
+                Self.matches(of: trimmed, in: pdf)
+            }
+            let matches = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard !Task.isCancelled else { return }
             results = matches
             isSearching = false
@@ -158,27 +160,45 @@ struct SearchSheet: View {
         }
     }
 
-    nonisolated private static func makeSnippet(for selection: PDFSelection, in page: PDFPage, query: String) -> AttributedString {
-        let fallback = AttributedString(selection.string ?? query)
-        guard
-            let pageText = page.string,
-            let matched = selection.string,
-            let range = pageText.range(of: matched, options: .caseInsensitive)
-        else {
-            return fallback
+    nonisolated private static func matches(of query: String, in pdf: PDFDocument) -> [Match] {
+        let options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        var found: [Match] = []
+        for pageIndex in 0..<pdf.pageCount {
+            if Task.isCancelled || found.count >= maxResults { break }
+            guard let page = pdf.page(at: pageIndex), let text = page.string, !text.isEmpty else { continue }
+            let pageText = text as NSString
+            var searchRange = NSRange(location: 0, length: pageText.length)
+            while searchRange.length > 0, found.count < maxResults {
+                let range = pageText.range(of: query, options: options, range: searchRange)
+                guard range.location != NSNotFound, range.length > 0 else { break }
+                if let selection = page.selection(for: range) {
+                    found.append(Match(
+                        pageIndex: pageIndex,
+                        snippet: makeSnippet(around: range, in: pageText),
+                        bounds: selection.bounds(for: page)
+                    ))
+                }
+                let next = range.location + range.length
+                searchRange = NSRange(location: next, length: pageText.length - next)
+            }
         }
+        return found
+    }
 
-        let leadStart = pageText.index(range.lowerBound, offsetBy: -40, limitedBy: pageText.startIndex)
-            ?? pageText.startIndex
-        let tailEnd = pageText.index(range.upperBound, offsetBy: 40, limitedBy: pageText.endIndex)
-            ?? pageText.endIndex
+    nonisolated private static func makeSnippet(around range: NSRange, in pageText: NSString) -> AttributedString {
+        let context = 40
+        let leadStart = max(0, range.location - context)
+        let tailEnd = min(pageText.length, range.location + range.length + context)
 
-        let leadEllipsis = leadStart == pageText.startIndex ? "" : "…"
-        let tailEllipsis = tailEnd == pageText.endIndex ? "" : "…"
+        let leadEllipsis = leadStart == 0 ? "" : "…"
+        let tailEllipsis = tailEnd == pageText.length ? "" : "…"
 
-        let prefix = String(pageText[leadStart..<range.lowerBound]).replacingOccurrences(of: "\n", with: " ")
-        let match = String(pageText[range])
-        let suffix = String(pageText[range.upperBound..<tailEnd]).replacingOccurrences(of: "\n", with: " ")
+        let prefix = pageText.substring(with: NSRange(location: leadStart, length: range.location - leadStart))
+            .replacingOccurrences(of: "\n", with: " ")
+        let match = pageText.substring(with: range)
+        let suffixStart = range.location + range.length
+        let suffix = pageText.substring(with: NSRange(location: suffixStart, length: tailEnd - suffixStart))
+            .replacingOccurrences(of: "\n", with: " ")
 
         var attributed = AttributedString(leadEllipsis + prefix)
         var highlighted = AttributedString(match)

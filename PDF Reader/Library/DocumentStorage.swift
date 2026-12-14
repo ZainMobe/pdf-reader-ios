@@ -171,7 +171,8 @@ enum DocumentStorage {
     }
 
     /// Copies the file at `sourceURL` into the app's PDF storage and inserts a
-    /// `Document` record into `context`. Returns the inserted document.
+    /// `Document` record into `context`. Returns the inserted document, or the
+    /// existing one when the same file is already in the Library.
     @discardableResult
     static func importPDF(from sourceURL: URL, into context: ModelContext) throws -> Document {
         let didStart = sourceURL.startAccessingSecurityScopedResource()

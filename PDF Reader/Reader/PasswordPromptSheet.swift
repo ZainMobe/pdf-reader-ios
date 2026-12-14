@@ -5,10 +5,11 @@ import SwiftUI
 /// in-place without re-presenting).
 struct PasswordPromptSheet: View {
     let error: String?
-    let onSubmit: (String) -> Void
+    let onSubmit: (_ password: String, _ remember: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    @State private var remember = true
 
     var body: some View {
         NavigationStack {
@@ -24,6 +25,15 @@ struct PasswordPromptSheet: View {
                             .foregroundStyle(.red)
                     } else {
                         Text("This PDF is encrypted. Enter the password to view it.")
+                    }
+                }
+                Section {
+                    Toggle("Remember on This Device", isOn: $remember)
+                } footer: {
+                    if remember {
+                        Text("The password is kept in this device's Keychain so the PDF opens without asking.")
+                    } else {
+                        Text("The password is forgotten when you close this PDF.")
                     }
                 }
             }
@@ -45,6 +55,6 @@ struct PasswordPromptSheet: View {
 
     private func submit() {
         guard !password.isEmpty else { return }
-        onSubmit(password)
+        onSubmit(password, remember)
     }
 }

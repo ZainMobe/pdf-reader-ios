@@ -20,6 +20,7 @@ struct ReflowReaderView: View {
     @AppStorage("settings.reflowLineSpacing") private var lineSpacing: Double = 6
 
     @State private var pages: [PageText] = []
+    @State private var allowsCopy = false
     @State private var isLoading = true
     @State private var showingTypeControls = false
 
@@ -72,12 +73,7 @@ struct ReflowReaderView: View {
                                     pageMarker(page.id)
                                         .id(page.id)
                                     ForEach(Array(page.paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                                        Text(paragraph)
-                                            .font(font)
-                                            .lineSpacing(lineSpacing)
-                                            .foregroundStyle(textColor)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .textSelection(.enabled)
+                                        paragraphText(paragraph)
                                     }
                                 }
                             }
@@ -129,6 +125,20 @@ struct ReflowReaderView: View {
         .trackScreen(.reflowReader)
     }
 
+    @ViewBuilder
+    private func paragraphText(_ paragraph: String) -> some View {
+        let text = Text(paragraph)
+            .font(font)
+            .lineSpacing(lineSpacing)
+            .foregroundStyle(textColor)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if allowsCopy {
+            text.textSelection(.enabled)
+        } else {
+            text
+        }
+    }
+
     private func pageMarker(_ index: Int) -> some View {
         Button {
             onOpenPage(index)
@@ -176,8 +186,9 @@ struct ReflowReaderView: View {
         let url = document.fileURL
         let ocrFallback = document.ocrText
         await DocumentStorage.ensureDownloaded(at: url)
-        let result = await Task.detached(priority: .userInitiated) { () -> [PageText] in
-            guard let pdf = PDFDocument.opened(at: url), !pdf.isLocked else { return [] }
+        let result = await Task.detached(priority: .userInitiated) { () -> (pages: [PageText], allowsCopy: Bool) in
+            guard let pdf = PDFDocument.opened(at: url), !pdf.isLocked else { return ([], false) }
+            let allowsCopy = PDFProtection(document: pdf, url: url).allows(.copyText)
             var out: [PageText] = []
             for i in 0..<pdf.pageCount {
                 let raw = pdf.page(at: i)?.string ?? ""
@@ -189,9 +200,10 @@ struct ReflowReaderView: View {
                 let paragraphs = PDFExport.normalizeParagraphs(ocr).components(separatedBy: "\n\n")
                 out = [PageText(id: 0, paragraphs: paragraphs)]
             }
-            return out
+            return (out, allowsCopy)
         }.value
-        pages = result
+        pages = result.pages
+        allowsCopy = result.allowsCopy
         isLoading = false
     }
 }

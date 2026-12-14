@@ -14,11 +14,12 @@ struct SplitPDFView: View {
     @Query(sort: \Document.addedAt, order: .reverse) private var documents: [Document]
 
     enum Mode: String, CaseIterable, Identifiable {
-        case atPage, range
+        case atPage, everyN, range
         var id: Self { self }
         var title: String {
             switch self {
             case .atPage: "Split in Two"
+            case .everyN: String(localized: "Every N Pages")
             case .range: "Extract Pages"
             }
         }
@@ -27,6 +28,7 @@ struct SplitPDFView: View {
     @State private var selectedDoc: Document?
     @State private var mode: Mode = .atPage
     @State private var splitAfter = 1
+    @State private var pagesPerPart = 1
     @State private var rangeFrom = 1
     @State private var rangeTo = 1
     @State private var error: String?
@@ -62,6 +64,7 @@ struct SplitPDFView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolSplit)
     }
 
@@ -134,7 +137,7 @@ struct SplitPDFView: View {
                 Button("Cancel") { dismiss() }.disabled(isWorking)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button(mode == .atPage ? "Split" : "Extract") { split() }
+                Button(mode == .range ? "Extract" : "Split") { split() }
                     .compatGlassButtonStyle(prominent: true)
                     .disabled(activeDoc == nil || isWorking)
             }
@@ -143,7 +146,7 @@ struct SplitPDFView: View {
             if isWorking {
                 VStack(spacing: DesignSystem.Spacing.s) {
                     ProgressView()
-                    Text(mode == .atPage ? "Splitting…" : "Extracting…").font(.subheadline)
+                    Text(mode == .range ? "Extracting…" : "Splitting…").font(.subheadline)
                 }
                 .padding(DesignSystem.Spacing.xl)
                 .compatGlass(.rect(DesignSystem.Radius.medium))
@@ -195,6 +198,14 @@ struct SplitPDFView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            case .everyN:
+                Stepper(value: $pagesPerPart, in: 1...(lastPage - 1)) {
+                    Text("\(pagesPerPart) \(pagesPerPart == 1 ? "page" : "pages") per part")
+                }
+                let parts = (doc.pageCount + pagesPerPart - 1) / max(pagesPerPart, 1)
+                Text("Creates \(parts) documents. The original keeps all its pages.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             case .range:
                 Stepper(value: $rangeFrom, in: 1...lastPage) {
                     Text("From page \(rangeFrom)")
@@ -216,6 +227,7 @@ struct SplitPDFView: View {
         Haptics.selection()
         let lastPage = max(doc.pageCount, 2)
         splitAfter = min(max(1, doc.pageCount / 2), lastPage - 1)
+        pagesPerPart = min(max(1, pagesPerPart), lastPage - 1)
         rangeFrom = 1
         rangeTo = max(1, min(splitAfter, lastPage))
         withAnimation { selectedDoc = doc }
@@ -227,6 +239,7 @@ struct SplitPDFView: View {
         let at = min(max(splitAfter, 1), max(doc.pageCount - 1, 1))
         let from = min(max(rangeFrom, 1), doc.pageCount)
         let to = min(max(rangeTo, from), doc.pageCount)
+        let perPart = min(max(pagesPerPart, 1), max(doc.pageCount - 1, 1))
         isWorking = true
         let started = Date()
         Task {
@@ -237,15 +250,27 @@ struct SplitPDFView: View {
                 case .atPage:
                     let parts = try await PDFOperations.split(doc, atPage: at, in: modelContext)
                     try? modelContext.save()
+                    EntitlementStore.shared.recordUse(.tool)
                     AppAnalytics.toolCompleted(.split, startedAt: started, pageCount: doc.pageCount, fileCount: 2)
                     success = ToolSuccessResult(
                         title: "PDF Split",
                         summary: "Created 2 parts: pages 1 to \(at) and pages \(at + 1) to \(doc.pageCount)",
                         documents: [parts.firstPart, parts.secondPart]
                     )
+                case .everyN:
+                    let parts = try await PDFOperations.split(doc, every: perPart, in: modelContext)
+                    try? modelContext.save()
+                    EntitlementStore.shared.recordUse(.tool)
+                    AppAnalytics.toolCompleted(.split, startedAt: started, pageCount: doc.pageCount, fileCount: parts.count)
+                    success = ToolSuccessResult(
+                        title: "PDF Split",
+                        summary: String(localized: "Created \(parts.count) parts of up to \(perPart) pages each"),
+                        documents: parts
+                    )
                 case .range:
                     let extracted = try await PDFOperations.extractPages(doc, from: from, to: to, in: modelContext)
                     try? modelContext.save()
+                    EntitlementStore.shared.recordUse(.tool)
                     AppAnalytics.toolCompleted(.split, startedAt: started, pageCount: doc.pageCount, fileCount: 1)
                     success = ToolSuccessResult(
                         title: "Pages Extracted",
@@ -256,7 +281,6 @@ struct SplitPDFView: View {
                     )
                 }
             } catch is CancellationError {
-                // The sheet went away mid-run; nothing to report.
             } catch {
                 AppAnalytics.toolFailed(.split, error: error)
                 self.error = error.localizedDescription

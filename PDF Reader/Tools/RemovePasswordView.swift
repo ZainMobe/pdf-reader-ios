@@ -16,6 +16,7 @@ struct RemovePasswordView: View {
     @State private var selectedDoc: Document?
     @State private var password = ""
     @State private var protectedIDs: Set<UUID> = []
+    @State private var restrictedIDs: Set<UUID> = []
     @State private var didScan = false
     @State private var isWorking = false
     @State private var error: String?
@@ -23,6 +24,15 @@ struct RemovePasswordView: View {
 
     private var protectedDocuments: [Document] {
         documents.filter { protectedIDs.contains($0.id) }
+    }
+
+    private var passwordLabel: LocalizedStringKey {
+        needsOwnerPassword ? "Owner password" : "Password"
+    }
+
+    private var needsOwnerPassword: Bool {
+        guard let selectedDoc else { return false }
+        return restrictedIDs.contains(selectedDoc.id)
     }
 
     var body: some View {
@@ -45,6 +55,7 @@ struct RemovePasswordView: View {
             }
             .task { await scanForProtectedDocuments() }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolRemovePassword)
     }
 
@@ -74,11 +85,17 @@ struct RemovePasswordView: View {
                                 VStack(alignment: .leading) {
                                     Text(doc.title)
                                         .foregroundStyle(.primary)
-                                    Text(DocumentPasswordStore.hasPassword(for: doc.fileURL)
-                                         ? "Password saved on this device"
-                                         : "Password required")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Group {
+                                        if restrictedIDs.contains(doc.id) {
+                                            Text("Owner password required")
+                                        } else if DocumentPasswordStore.hasPassword(for: doc.fileURL) {
+                                            Text("Password saved on this device")
+                                        } else {
+                                            Text("Password required")
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Image(systemName: "lock.fill")
@@ -92,15 +109,21 @@ struct RemovePasswordView: View {
             }
 
             Section {
-                SecureField("Password", text: $password)
+                SecureField(passwordLabel, text: $password)
                     .textContentType(.password)
                     .submitLabel(.go)
-                    .onSubmit(apply)
-                    .disabled(selectedDoc == nil)
+                    .onSubmit {
+                        if !isWorking { apply() }
+                    }
+                    .disabled(selectedDoc == nil || isWorking)
             } header: {
-                Text("Password")
+                Text(passwordLabel)
             } footer: {
-                Text("The unlocked copy is added to your Library as a new document. The original keeps its password.")
+                if needsOwnerPassword {
+                    Text("This PDF opens without a password but its owner limits printing, copying or editing. Enter the owner password to save a copy without those limits. The original keeps its protection.")
+                } else {
+                    Text("The unlocked copy is added to your Library as a new document. The original keeps its password.")
+                }
             }
         }
         .toolbar {
@@ -142,7 +165,11 @@ struct RemovePasswordView: View {
     /// a document the user has read before is a single tap away from unlocked.
     private func select(_ doc: Document) {
         selectedDoc = doc
-        password = DocumentPasswordStore.password(for: doc.fileURL) ?? ""
+        if restrictedIDs.contains(doc.id) {
+            password = DocumentPasswordStore.ownerSecret(for: doc.fileURL)?.ownerPassword ?? ""
+        } else {
+            password = DocumentPasswordStore.password(for: doc.fileURL) ?? ""
+        }
     }
 
     /// Opening every PDF is cheap (PDFKit only parses the trailer to answer
@@ -151,30 +178,42 @@ struct RemovePasswordView: View {
     private func scanForProtectedDocuments() async {
         guard !didScan else { return }
         let urls = documents.map { ($0.id, $0.fileURL) }
-        let locked: Set<UUID> = await Task.detached(priority: .userInitiated) {
-            var found: Set<UUID> = []
-            for (id, url) in urls where PDFDocument(url: url)?.isLocked == true {
-                found.insert(id)
+        await withTaskGroup(of: Void.self) { group in
+            for (_, url) in urls {
+                group.addTask { await DocumentStorage.ensureDownloaded(at: url) }
             }
-            return found
+        }
+        let scan: (encrypted: Set<UUID>, restricted: Set<UUID>) = await Task.detached(priority: .userInitiated) {
+            var encrypted: Set<UUID> = []
+            var restricted: Set<UUID> = []
+            for (id, url) in urls {
+                guard let pdf = PDFDocument(url: url), pdf.isEncrypted else { continue }
+                encrypted.insert(id)
+                if !pdf.isLocked { restricted.insert(id) }
+            }
+            return (encrypted, restricted)
         }.value
-        protectedIDs = locked
+        protectedIDs = scan.encrypted
+        restrictedIDs = scan.restricted
         didScan = true
     }
 
     private func apply() {
-        guard let doc = selectedDoc, !password.isEmpty else { return }
+        guard let doc = selectedDoc, !password.isEmpty, !isWorking else { return }
         isWorking = true
         let started = Date()
         let typed = password
         Task {
             do {
+                await DocumentStorage.ensureDownloaded(at: doc.fileURL)
                 let unlocked = try await PDFOperations.removePassword(
                     doc, password: typed, in: modelContext
                 )
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 isWorking = false
                 protectedIDs.remove(doc.id)
+                restrictedIDs.remove(doc.id)
                 password = ""
                 AppAnalytics.toolCompleted(.removePassword, startedAt: started, pageCount: unlocked.pageCount)
                 success = ToolSuccessResult(

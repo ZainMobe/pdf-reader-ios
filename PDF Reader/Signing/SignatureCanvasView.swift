@@ -13,7 +13,8 @@ struct SignatureCanvasView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PKCanvasView {
         canvasView.drawingPolicy = .anyInput
-        canvasView.tool = PKInkingTool(.pen, color: UIColor.label, width: 4)
+        canvasView.overrideUserInterfaceStyle = .light
+        canvasView.tool = PKInkingTool(.pen, color: .black, width: 4)
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
         canvasView.delegate = context.coordinator

@@ -207,11 +207,13 @@ nonisolated enum PDFExport {
     }
 
     nonisolated private static func wordParagraph(_ text: String) -> String {
+        let isRTL = WordExporter.isPredominantlyRTL(text)
+        let rPr = isRTL ? "<w:rPr><w:rtl/></w:rPr>" : ""
         // Preserve intentional single line breaks inside a paragraph.
         let runs = text.components(separatedBy: "\n").map { line in
-            "<w:r><w:t xml:space=\"preserve\">\(xmlEscape(line))</w:t></w:r>"
+            "<w:r>\(rPr)<w:t xml:space=\"preserve\">\(xmlEscape(line))</w:t></w:r>"
         }.joined(separator: "<w:r><w:br/></w:r>")
-        return "<w:p>\(runs)</w:p>"
+        return isRTL ? "<w:p><w:pPr><w:bidi/></w:pPr>\(runs)</w:p>" : "<w:p>\(runs)</w:p>"
     }
 
     nonisolated private static func wordImageParagraph(relID: String, index: Int, pageSize: CGSize) -> String {

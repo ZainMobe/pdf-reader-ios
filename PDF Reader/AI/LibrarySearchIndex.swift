@@ -169,11 +169,11 @@ actor LibrarySearchIndex {
             for (index, page) in pages.enumerated() {
                 let pageWords = Self.words(in: page)
                 words.append(contentsOf: pageWords)
-                wordPages.append(contentsOf: Array(repeating: index, count: pageWords.count))
+                wordPages.append(contentsOf: [Int?](repeating: index, count: pageWords.count))
             }
         } else {
             words = Self.words(in: snap.text)
-            wordPages = Array(repeating: nil, count: words.count)
+            wordPages = [Int?](repeating: nil, count: words.count)
         }
         guard !words.isEmpty else { return [] }
 

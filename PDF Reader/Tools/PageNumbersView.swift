@@ -1,14 +1,15 @@
 import SwiftUI
 import SwiftData
 
-/// Tool sheet for stamping "N / Total" page numbers on the bottom-right of
-/// every page in a selected document.
+/// Tool sheet for stamping page numbers ("N / Total" in the bottom-right by
+/// default) on every page in a selected document.
 struct PageNumbersView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Document.addedAt, order: .reverse) private var documents: [Document]
 
     @State private var selectedDoc: Document?
+    @State private var style = PDFOperations.PageNumberStyle()
     @State private var error: String?
     @State private var success: ToolSuccessResult?
     @State private var isWorking = false
@@ -32,11 +33,27 @@ struct PageNumbersView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolPageNumbers)
     }
 
     private var formContent: some View {
         Form {
+                Section("Numbering") {
+                    Picker("Format", selection: $style.format) {
+                        ForEach(PDFOperations.PageNumberStyle.Format.allCases) { format in
+                            Text(format.label).tag(format)
+                        }
+                    }
+                    Picker("Position", selection: $style.position) {
+                        ForEach(PDFOperations.PageNumberStyle.Position.allCases) { position in
+                            Text(position.label).tag(position)
+                        }
+                    }
+                    Stepper(value: $style.startNumber, in: 1...9999) {
+                        Text("Start at \(style.startNumber)")
+                    }
+                }
                 Section("Apply to") {
                     if documents.isEmpty {
                         Text("No documents in your library yet.")
@@ -63,7 +80,7 @@ struct PageNumbersView: View {
                     }
                 }
                 Section {
-                    Text("Numbers are drawn in the bottom-right corner of each page. Original annotations and form fields are flattened in the numbered copy.")
+                    Text("Numbers are drawn on every page in the position you choose. Original annotations and form fields are flattened in the numbered copy.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -102,15 +119,17 @@ struct PageNumbersView: View {
     }
 
     private func apply() {
-        guard let doc = selectedDoc else { return }
+        guard let doc = selectedDoc, !isWorking else { return }
+        let chosenStyle = style
         isWorking = true
         let started = Date()
         Task {
             defer { isWorking = false }
             await DocumentStorage.ensureDownloaded(at: doc.fileURL)
             do {
-                let numbered = try await PDFOperations.addPageNumbers(doc, in: modelContext)
+                let numbered = try await PDFOperations.addPageNumbers(doc, style: chosenStyle, in: modelContext)
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 AppAnalytics.toolCompleted(.pageNumbers, startedAt: started, pageCount: numbered.pageCount)
                 success = ToolSuccessResult(
                     title: "Page Numbers Added",

@@ -120,6 +120,8 @@ struct SignatureSheet: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(height: 40)
+                                .padding(DesignSystem.Spacing.xs)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
                         }
                         VStack(alignment: .leading) {
                             Text(sig.name)
@@ -165,7 +167,7 @@ struct SignatureSheet: View {
         VStack(spacing: DesignSystem.Spacing.m) {
             ZStack {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
-                    .fill(.background.secondary)
+                    .fill(Color.white)
                 SignatureCanvasView(canvasView: $canvasView) { drawing in
                     drawingIsEmpty = drawing.bounds.isEmpty
                 }
@@ -173,7 +175,7 @@ struct SignatureSheet: View {
                 if drawingIsEmpty {
                     Text("Sign here")
                         .font(.title3)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.gray)
                         .allowsHitTesting(false)
                 }
             }
@@ -203,14 +205,14 @@ struct SignatureSheet: View {
 
             ZStack {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
-                    .fill(.background.secondary)
+                    .fill(Color.white)
                 if typedText.isEmpty {
                     Text("Preview")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.gray)
                 } else {
                     Text(typedText)
                         .font(Font.custom(typedFont, size: 48))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.black)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 120, maxHeight: 160)
@@ -230,7 +232,7 @@ struct SignatureSheet: View {
         VStack(spacing: DesignSystem.Spacing.l) {
             ZStack {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
-                    .fill(.background.secondary)
+                    .fill(Color.white)
                 if let pickedImage {
                     Image(uiImage: pickedImage)
                         .resizable()
@@ -240,10 +242,10 @@ struct SignatureSheet: View {
                     VStack(spacing: DesignSystem.Spacing.s) {
                         Image(systemName: "photo")
                             .font(.largeTitle)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.gray)
                         Text("Pick a photo of your signature")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.gray)
                     }
                 }
             }
@@ -299,9 +301,14 @@ struct SignatureSheet: View {
     private func currentImage() -> UIImage? {
         switch creationMode {
         case .draw:
-            let drawingBounds = canvasView.drawing.bounds
+            let drawing = canvasView.drawing
+            let drawingBounds = drawing.bounds
             guard !drawingBounds.isEmpty else { return nil }
-            return canvasView.drawing.image(from: drawingBounds, scale: 3.0)
+            var image: UIImage?
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                image = drawing.image(from: drawingBounds, scale: 3.0)
+            }
+            return image
         case .type:
             return renderTypedSignature()
         case .importPhoto:
@@ -315,7 +322,7 @@ struct SignatureSheet: View {
         let font = UIFont(name: typedFont, size: 96) ?? UIFont.systemFont(ofSize: 96, weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: UIColor.label,
+            .foregroundColor: UIColor.black,
         ]
         let attributed = NSAttributedString(string: trimmed, attributes: attrs)
         let textSize = attributed.size()
@@ -342,7 +349,60 @@ struct SignatureSheet: View {
         guard let item else { return }
         if let data = try? await item.loadTransferable(type: Data.self),
            let image = UIImage(data: data) {
-            pickedImage = image
+            let prepared = await Task.detached(priority: .userInitiated) {
+                Self.preparedImportedSignature(image)
+            }.value
+            pickedImage = prepared ?? image
         }
+    }
+
+    nonisolated private static func preparedImportedSignature(_ image: UIImage) -> UIImage? {
+        let maxEdge: CGFloat = 1200
+        let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
+        let factor = min(1, maxEdge / max(pixelSize.width, pixelSize.height))
+        let width = max(1, Int((pixelSize.width * factor).rounded()))
+        let height = max(1, Int((pixelSize.height * factor).rounded()))
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        image.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        UIGraphicsPopContext()
+
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let clear = 225
+        let soft = 175
+        for index in 0..<(width * height) {
+            let offset = index * 4
+            let red = Int(pixels[offset])
+            let green = Int(pixels[offset + 1])
+            let blue = Int(pixels[offset + 2])
+            let luminance = (red * 299 + green * 587 + blue * 114) / 1000
+            if luminance >= clear {
+                pixels[offset] = 0
+                pixels[offset + 1] = 0
+                pixels[offset + 2] = 0
+                pixels[offset + 3] = 0
+            } else if luminance > soft {
+                let alpha = (clear - luminance) * 255 / (clear - soft)
+                pixels[offset] = UInt8(red * alpha / 255)
+                pixels[offset + 1] = UInt8(green * alpha / 255)
+                pixels[offset + 2] = UInt8(blue * alpha / 255)
+                pixels[offset + 3] = UInt8(alpha * Int(pixels[offset + 3]) / 255)
+            }
+        }
+        guard let cgImage = context.makeImage() else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 }

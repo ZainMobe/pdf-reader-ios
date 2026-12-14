@@ -37,6 +37,7 @@ struct CompressView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolCompress)
     }
 
@@ -167,6 +168,7 @@ struct CompressView: View {
                     Task { @MainActor in progress = value }
                 }
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 let compressed = result.document
                 let originalSize = result.originalSize
                 let saved = max(0, originalSize - compressed.fileSize)

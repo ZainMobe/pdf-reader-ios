@@ -107,6 +107,7 @@ struct ProtectPDFView: View {
                 Text(error ?? "")
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolProtect)
     }
 
@@ -171,7 +172,11 @@ struct ProtectPDFView: View {
                 if useSeparateOwnerPassword {
                     SecureField("Owner password", text: $ownerPassword)
                         .textContentType(.newPassword)
-                    Text("The owner password unlocks everything, including the permissions above. Without one, the open password is used for both.")
+                    Text("The owner password unlocks everything, including the permissions above.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if !allowPrinting || !allowCopying || !allowEditing {
+                    Text("A random owner password is created and kept in this device's Keychain, so the open password alone can't lift these limits.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -208,7 +213,7 @@ struct ProtectPDFView: View {
 
         let request = PDFOperations.ProtectRequest(
             userPassword: password,
-            ownerPassword: useSeparateOwnerPassword ? ownerPassword : password,
+            ownerPassword: useSeparateOwnerPassword ? ownerPassword : nil,
             permissions: permissions,
             replaceOriginal: replaceOriginal,
             rememberPassword: rememberOnThisDevice
@@ -219,8 +224,9 @@ struct ProtectPDFView: View {
             defer { isWorking = false }
             do {
                 await DocumentStorage.ensureDownloaded(at: doc.fileURL)
-                let result = try PDFOperations.protect(doc, request: request, in: modelContext)
+                let result = try await PDFOperations.protect(doc, request: request, in: modelContext)
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 let allowed = [allowPrinting ? "print" : nil, allowCopying ? "copy" : nil, allowEditing ? "edit" : nil].compactMap { $0 }
                 AppAnalytics.toolCompleted(.protect, startedAt: started, pageCount: result.pageCount, [
                     .option: allowed.isEmpty ? "none" : allowed.joined(separator: ","),

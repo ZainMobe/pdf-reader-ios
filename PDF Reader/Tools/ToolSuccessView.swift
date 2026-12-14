@@ -56,11 +56,6 @@ struct ToolSuccessView: View {
         }
         .onAppear {
             Haptics.success()
-            // Free-tier tool uses are charged here, when a tool has actually
-            // produced a result, rather than when its sheet was opened.
-            if let feature = result.meteredFeature {
-                EntitlementStore.shared.recordUse(feature)
-            }
             // Only the checkmark animates in. The summary and file cards used
             // to fade up from zero opacity as well, and when that animation
             // was interrupted (the sheet swapping its content mid-transition)
@@ -182,7 +177,5 @@ struct ToolSuccessResult {
     let title: String
     let summary: String
     let documents: [Document]
-    /// Which free-tier allowance this result consumes. `nil` for free tools
-    /// (New Blank PDF, Images to PDF).
     var meteredFeature: ProFeature? = .tool
 }

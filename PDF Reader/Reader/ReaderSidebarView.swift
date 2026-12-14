@@ -250,9 +250,13 @@ private struct BookmarkList: View {
         List {
             Section {
                 Button {
-                    addBookmarkForCurrentPage()
+                    toggleBookmarkForCurrentPage()
                 } label: {
-                    Label("Bookmark Page \(currentPageIndex + 1)", systemImage: "bookmark.fill")
+                    if currentPageIsBookmarked {
+                        Label("Remove Bookmark for Page \(currentPageIndex + 1)", systemImage: "bookmark.slash")
+                    } else {
+                        Label("Bookmark Page \(currentPageIndex + 1)", systemImage: "bookmark.fill")
+                    }
                 }
             }
             if allBookmarks.isEmpty {
@@ -266,7 +270,7 @@ private struct BookmarkList: View {
                     ForEach(allBookmarks) { bookmark in
                         // Pages can be deleted in the page editor after a
                         // bookmark was made; such bookmarks can't be opened.
-                        let isReachable = bookmark.pageIndex < max(document.pageCount, 1)
+                        let isReachable = bookmark.pageIndex >= 0 && bookmark.pageIndex < max(document.pageCount, 1)
                         Button {
                             onTap(bookmark.pageIndex)
                         } label: {
@@ -295,7 +299,17 @@ private struct BookmarkList: View {
         }
     }
 
-    private func addBookmarkForCurrentPage() {
+    private var currentPageIsBookmarked: Bool {
+        allBookmarks.contains { $0.pageIndex == currentPageIndex }
+    }
+
+    private func toggleBookmarkForCurrentPage() {
+        let existing = allBookmarks.filter { $0.pageIndex == currentPageIndex }
+        guard existing.isEmpty else {
+            existing.forEach { modelContext.delete($0) }
+            AppAnalytics.log(.readerAction, [.action: "delete_bookmark", .count: existing.count])
+            return
+        }
         let bookmark = Bookmark(
             documentID: document.id,
             pageIndex: currentPageIndex,
