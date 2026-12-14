@@ -7,7 +7,7 @@ import Foundation
 /// Library changes; the widget only ever reads. Kept deliberately tiny so
 /// timeline reloads stay under WidgetKit's memory limit.
 nonisolated enum WidgetSnapshot {
-    struct Recent: Codable, Identifiable, Hashable {
+    nonisolated struct Recent: Codable, Identifiable, Hashable {
         var id: UUID
         var title: String
         var pageCount: Int
@@ -19,7 +19,7 @@ nonisolated enum WidgetSnapshot {
         var deepLink: URL { URL(string: "pdfeditor://document/\(id.uuidString)?src=widget")! }
     }
 
-    struct Payload: Codable {
+    nonisolated struct Payload: Codable {
         var updatedAt: Date
         var documentCount: Int
         var recents: [Recent]

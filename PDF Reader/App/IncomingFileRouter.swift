@@ -311,7 +311,7 @@ final class IncomingFileRouter {
 
     // MARK: - Staging
 
-    struct StagedFile {
+    nonisolated struct StagedFile {
         var url: URL
         var originalTitle: String
         var kind: SharedInbox.ItemKind
