@@ -43,6 +43,9 @@ struct ToolSuccessView: View {
                 Button {
                     Haptics.impact(.light)
                     onDone()
+                    // Natural break: the task is finished and the person chose
+                    // to leave. Never on "Open" (they asked to see the file).
+                    InterstitialAdController.shared.toolCompleted()
                 } label: {
                     Text("Done")
                         .font(.headline)

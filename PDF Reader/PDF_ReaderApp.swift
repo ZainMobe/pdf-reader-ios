@@ -10,6 +10,15 @@ struct PDFAIApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        #if DEBUG
+        if ScreenshotDemo.isActive {
+            ScreenshotDemo.prepareEnvironment()
+            let demoSchema = Schema([Document.self, Folder.self, Tag.self, SignatureAsset.self, Bookmark.self])
+            modelContainer = ScreenshotDemo.makeContainer(schema: demoSchema)
+            bootError = modelContainer == nil ? "Couldn't build the demo library." : nil
+            return
+        }
+        #endif
         AppAnalytics.configure()
         // Configure RevenueCat first so the EntitlementStore singleton can
         // query Purchases.shared right after launch. API key is injected
@@ -18,6 +27,10 @@ struct PDFAIApp: App {
         // Touch the Dropbox manager so its init configures the SDK before
         // any UI calls `signIn(from:)`. Reads DROPBOX_APP_KEY from Info.plist.
         _ = DropboxAuthManager.shared
+        // Ads come after billing so a cached Pro entitlement keeps ads, the
+        // ad consent message and the tracking prompt away from paying users
+        // from the first frame. Nothing loads until consent allows it.
+        AdsManager.shared.configure()
 
         let schema = Schema([
             Document.self,
@@ -76,6 +89,11 @@ struct PDFAIApp: App {
                         // Share Extension batches land while we're in the
                         // background; pick them up as soon as we're visible.
                         if phase == .active {
+                            Task {
+                                await AdsManager.shared.sceneDidBecomeActive(
+                                    hasSeenOnboarding: UserDefaults.standard.bool(forKey: "hasSeenOnboarding")
+                                )
+                            }
                             AppAnalytics.sessionBegan()
                             IncomingFileRouter.shared.sweepSharedInbox()
                             AnalyticsUserProperties.refreshEnvironment()

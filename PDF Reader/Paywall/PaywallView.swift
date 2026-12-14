@@ -23,12 +23,15 @@ struct PaywallView: View {
     /// copy after Restore never claims a trial just began.
     @State private var celebratesTrial = false
     @State private var restoreMessage: String?
+    @State private var rewardUnlockedMessage: String?
+    private let rewarded = RewardedAdController.shared
 
     private let features: [(systemImage: String, title: String, subtitle: String)] = [
         ("sparkles", "On-device AI", "Summarize, chat, translate — all private."),
         ("pencil.and.outline", "Full editor", "Edit text, images, pages, redact, and fill forms."),
         ("signature", "Unlimited signing", "Sign anywhere with your saved signatures."),
         ("icloud", "Cloud sync", "iCloud, Dropbox, Drive, OneDrive — coming soon."),
+        ("nosign", "No ads", "A clean, distraction-free app."),
     ]
 
     var body: some View {
@@ -39,6 +42,7 @@ struct PaywallView: View {
                     featureList
                     tierPicker
                     cta
+                    rewardedUnlock
                     fineprint
                 }
                 .padding(DesignSystem.Spacing.l)
@@ -80,6 +84,20 @@ struct PaywallView: View {
                 Button("OK") { purchaseError = nil }
             } message: {
                 Text(purchaseError ?? "")
+            }
+            .alert(
+                "Unlocked",
+                isPresented: Binding(
+                    get: { rewardUnlockedMessage != nil },
+                    set: { if !$0 { rewardUnlockedMessage = nil } }
+                )
+            ) {
+                Button("OK") {
+                    rewardUnlockedMessage = nil
+                    dismiss()
+                }
+            } message: {
+                Text(rewardUnlockedMessage ?? "")
             }
             .alert(
                 "Restore Purchases",
@@ -160,6 +178,64 @@ struct PaywallView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Feature that sent the person here after its free uses ran out.
+    private var blockedFeature: ProFeature? {
+        trigger.flatMap(ProFeature.init(rawValue:))
+    }
+
+    /// "Watch a short ad for 1 more use today". Opt-in only, offered just when
+    /// a specific free-tier limit was hit, and granted only from the SDK's
+    /// reward callback.
+    @ViewBuilder
+    private var rewardedUnlock: some View {
+        if let feature = blockedFeature, FreeTier.isEnabled, AdsManager.shared.adsActive {
+            VStack(spacing: DesignSystem.Spacing.xs) {
+                Text("or")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if !AdRewards.canEarnMore {
+                    Text("You've used today's ad unlocks. They reset at midnight.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                } else {
+                    switch rewarded.status {
+                    case .unavailable:
+                        Button("No ad available right now. Try again") {
+                            rewarded.load()
+                        }
+                        .font(.footnote.weight(.medium))
+                    case .ready:
+                        Button {
+                            Haptics.impact(.light)
+                            rewarded.show(trigger: trigger) { earned in
+                                guard earned else {
+                                    // Closed early or failed: nothing granted.
+                                    rewarded.load()
+                                    return
+                                }
+                                EntitlementStore.shared.grantRewardedUse(feature)
+                                Haptics.success()
+                                rewardUnlockedMessage = "You have 1 more \(feature.singularName) today. Try it again now."
+                            }
+                        } label: {
+                            Label("Watch a short ad for 1 more \(feature.singularName)", systemImage: "play.rectangle")
+                                .font(.footnote.weight(.medium))
+                        }
+                    case .idle, .loading:
+                        HStack(spacing: DesignSystem.Spacing.s) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading ad…").font(.footnote)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .task { rewarded.load() }
+        }
     }
 
     private var tierPicker: some View {

@@ -18,6 +18,14 @@ REVENUECAT_API_KEY = test_FRIzWebgAwgUOfsksltCeKwwFMX
 // in Info.plist (CFBundleURLTypes) so OAuth redirects can return to the app.
 DROPBOX_APP_KEY = xiw36320ig4wy2j
 
+// AdMob (debug / staging): Google's official sample IDs. They always return
+// labelled test ads and are safe to tap, so testing can never put the real
+// AdMob account at risk. Keep these; real IDs belong in Config_Prod.xcconfig.
+ADMOB_APP_ID = ca-app-pub-3940256099942544~1458002511
+ADMOB_BANNER_LIBRARY = ca-app-pub-3940256099942544/2435281174
+ADMOB_INTERSTITIAL_TOOL_COMPLETE = ca-app-pub-3940256099942544/4411468910
+ADMOB_REWARDED_UNLOCK = ca-app-pub-3940256099942544/1712485313
+
 // Anthropic key and model live in Secrets.xcconfig (git-ignored).
 // Copy Secrets.example.xcconfig to Secrets.xcconfig and fill it in.
 #include? "Secrets.xcconfig"

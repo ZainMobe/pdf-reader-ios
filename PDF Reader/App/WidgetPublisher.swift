@@ -12,6 +12,9 @@ enum WidgetPublisher {
     private static var pending: Task<Void, Never>?
 
     static func schedule(from documents: [Document]) {
+        #if DEBUG
+        if ScreenshotDemo.isActive { return }
+        #endif
         // Snapshot model values now; nothing below touches SwiftData.
         let sorted = documents.sorted { ($0.lastOpenedAt ?? $0.addedAt) > ($1.lastOpenedAt ?? $1.addedAt) }
         let recents = sorted.prefix(WidgetSnapshot.maxRecents).map {

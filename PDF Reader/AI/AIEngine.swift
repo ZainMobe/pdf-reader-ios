@@ -203,6 +203,9 @@ enum AIEngine {
     }
 
     static func availability() -> Availability {
+        #if DEBUG
+        if ScreenshotDemo.isActive { return .ready(.cloud) }
+        #endif
         let onDevice = isOnDeviceAvailable
         let cloud = isCloudConfigured
 
@@ -233,6 +236,9 @@ enum AIEngine {
     }
 
     static func resolve() throws -> any AIGenerator {
+        #if DEBUG
+        if ScreenshotDemo.isActive { return ScreenshotDemoAI() }
+        #endif
         switch availability() {
         case .ready(.onDevice):
             guard #available(iOS 26.0, *) else { throw AIError.notConfigured }

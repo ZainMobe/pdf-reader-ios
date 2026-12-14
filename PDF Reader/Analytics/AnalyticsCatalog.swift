@@ -76,6 +76,13 @@ enum AnalyticsEvent: String {
     case cloudSyncFailed = "cloud_sync_failed"
     case inviteShared = "invite_shared"
 
+    case adConsent = "ad_consent"
+    case adShown = "ad_shown"
+    case adClicked = "ad_clicked"
+    case adLoadError = "ad_load_error"
+    case adShowError = "ad_show_error"
+    case adRewardEarned = "ad_reward_earned"
+
     var isFailure: Bool {
         rawValue.hasSuffix("_failed") || self == .subscriptionBillingIssue
     }
@@ -137,6 +144,7 @@ enum AnalyticsParam: String {
     case service
     case hasResults = "has_results"
     case queryLength = "query_length"
+    case placement
     case filter
     case marks
     case pages

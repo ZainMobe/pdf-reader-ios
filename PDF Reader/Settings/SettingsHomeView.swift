@@ -31,6 +31,9 @@ struct SettingsHomeView: View {
     private var cloudAIConsent = false
 
     @State private var analyticsEnabled = AppAnalytics.isCollectionEnabled
+    @State private var privacyOptionsError: String?
+    @AppStorage("ads.debug.forceEEA") private var debugForceEEA = false
+    private let ads = AdsManager.shared
 
     private var aiFooter: String {
         guard AIEngine.isCloudConfigured else {
@@ -172,11 +175,40 @@ struct SettingsHomeView: View {
                 }
                 Section {
                     Toggle("Share Usage Analytics", isOn: $analyticsEnabled)
+                    // Required wherever a consent message applies (EEA, UK,
+                    // Switzerland, some US states): people must be able to
+                    // change their ad choices at any time.
+                    if ads.isPrivacyOptionsRequired && !entitlements.isPro {
+                        Button {
+                            AppAnalytics.settingChanged("ad_privacy_choices", "opened")
+                            Task {
+                                do {
+                                    try await ads.presentPrivacyOptions()
+                                } catch {
+                                    privacyOptionsError = "Couldn't open ad privacy choices. Try again later."
+                                }
+                            }
+                        } label: {
+                            Label("Ad Privacy Choices", systemImage: "hand.raised")
+                        }
+                    }
                 } header: {
                     Text("Privacy")
                 } footer: {
                     Text("Anonymous usage data, such as which screens and tools are used, helps us decide what to improve next. It never includes your documents, file names or anything you type.")
                 }
+                #if DEBUG
+                Section {
+                    // Same UserDefaults key AdsDebug.forceEEA reads.
+                    Toggle("Test as an EEA user", isOn: $debugForceEEA)
+                    Button("Reset Ad Consent") { ads.resetConsentForDebug() }
+                    Button("Open Ad Inspector") { ads.presentAdInspector() }
+                } header: {
+                    Text("Ads (Debug build only)")
+                } footer: {
+                    Text("Debug builds always use Google's test ads. Reset consent, then relaunch, to see the consent message again.")
+                }
+                #endif
                 Section("Legal") {
                     Link(destination: URL(string: "https://propdfeditor.online/terms.html")!) {
                         Label("Terms of Service", systemImage: "doc.text")
@@ -215,6 +247,17 @@ struct SettingsHomeView: View {
                 if value { AppAnalytics.settingChanged("usage_analytics", "on") }
             }
             .manageSubscriptionsSheet(isPresented: $showingManageSubscription)
+            .alert(
+                "Ad Privacy Choices",
+                isPresented: Binding(
+                    get: { privacyOptionsError != nil },
+                    set: { if !$0 { privacyOptionsError = nil } }
+                )
+            ) {
+                Button("OK") { privacyOptionsError = nil }
+            } message: {
+                Text(privacyOptionsError ?? "")
+            }
         }
         .trackScreen(.settings)
     }

@@ -71,6 +71,9 @@ struct ChatSheet: View {
                     }.value
                     chat = DocumentChat(document: document, documentText: text)
                     checkedContent = true
+                    #if DEBUG
+                    if ScreenshotDemo.isActive { await ScreenshotDemo.shared.runChatScript(chat) }
+                    #endif
                 }
             }
             .onDisappear {

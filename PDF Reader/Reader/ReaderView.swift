@@ -335,6 +335,11 @@ struct ReaderView: View {
         .sheet(isPresented: $showingSummary) {
             SummarySheet(document: document)
         }
+        #if DEBUG
+        .task(id: ScreenshotDemo.shared.readerCommand?.id) {
+            await runScreenshotDemoCommand()
+        }
+        #endif
         .sheet(isPresented: $showingChat) {
             ChatSheet(document: document)
         }
@@ -519,6 +524,40 @@ struct ReaderView: View {
             }
         }
     }
+
+    #if DEBUG
+    private func runScreenshotDemoCommand() async {
+        let demo = ScreenshotDemo.shared
+        guard let command = demo.readerCommand, command.documentID == document.id else { return }
+        while isPreparing {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return }
+        }
+        guard demo.consume(command) else { return }
+        let signature = ScreenshotDemoDocuments.signatureImage
+        let signaturePage = ScreenshotDemoDocuments.leaseSignaturePage
+        switch command.action {
+        case .summary:
+            showingSummary = true
+        case .chat:
+            showingChat = true
+        case .extract:
+            showingExtract = true
+        case .placeSignature:
+            placementTrigger = PlacementTrigger(image: signature, pageIndex: signaturePage)
+        case .stampSignature:
+            controller.placeSignature(signature, bounds: demo.signatureBounds, rotationDegrees: 0, onPageAt: signaturePage)
+            document.isSigned = true
+        case .goToPage(let index):
+            controller.goToPage(index)
+        case .dismiss:
+            showingSummary = false
+            showingChat = false
+            showingExtract = false
+            placementTrigger = nil
+        }
+    }
+    #endif
 
     private var markupMenu: some View {
         Menu {

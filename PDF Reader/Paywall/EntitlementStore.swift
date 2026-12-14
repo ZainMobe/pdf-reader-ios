@@ -71,6 +71,15 @@ final class EntitlementStore {
         logFreeUse(feature)
     }
 
+    /// One more free use of `feature` for today, earned by watching a
+    /// rewarded ad on the paywall. Updates every view showing allowances.
+    @discardableResult
+    func grantRewardedUse(_ feature: ProFeature) -> Bool {
+        guard !isPro, FreeTier.grantBonus(feature) else { return false }
+        usageVersion &+= 1
+        return true
+    }
+
     private func logFreeUse(_ feature: ProFeature) {
         AppAnalytics.log(.freeUseConsumed, [
             .proFeature: feature.rawValue,

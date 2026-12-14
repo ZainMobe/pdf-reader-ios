@@ -30,6 +30,9 @@ enum DocumentStorage {
     /// bootstrap has resolved the ubiquity container, otherwise the local
     /// fallback. Cheap to call from any thread.
     static var pdfStorageDirectory: URL {
+        #if DEBUG
+        if ScreenshotDemo.isActive { return ScreenshotDemo.storageDirectory }
+        #endif
         stateLock.lock()
         defer { stateLock.unlock() }
         return resolvedICloudDirectory ?? localPDFDirectory
@@ -48,6 +51,9 @@ enum DocumentStorage {
     /// it. Idempotent; only the first call does work. Must be called once
     /// at app startup before any iCloud-aware UI runs.
     static func bootstrapStorage() async {
+        #if DEBUG
+        if ScreenshotDemo.isActive { return }
+        #endif
         let shouldRun = stateLock.withLock { () -> Bool in
             if didStartBootstrap { return false }
             didStartBootstrap = true

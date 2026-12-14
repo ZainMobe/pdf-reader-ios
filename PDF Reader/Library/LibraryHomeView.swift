@@ -70,6 +70,14 @@ struct LibraryHomeView: View {
                 filterChips
                 contentArea
             }
+            // Ads only alongside real content: AdMob doesn't allow ads on
+            // empty screens. Applied to the root list only, so the Reader
+            // and other pushed screens never carry a banner.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !filteredDocuments.isEmpty {
+                    AdBannerSlot(placement: .libraryBanner)
+                }
+            }
             // iPad / Mac: drop PDFs and images from Files, Photos, Mail.
             .dropDestination(for: URL.self) { urls, _ in
                 incomingRouter.handle(urls: urls, stageSynchronously: true, folder: selectedFolder, source: .dragDrop)
@@ -101,6 +109,11 @@ struct LibraryHomeView: View {
             .onAppear {
                 openIncomingDocumentIfNeeded()
             }
+            #if DEBUG
+            .onChange(of: ScreenshotDemo.shared.libraryPopToken) { _, _ in
+                path = NavigationPath()
+            }
+            #endif
             .navigationTitle(navTitle)
             .searchable(text: $searchText, prompt: "Search title or contents")
             .task(id: searchText) {

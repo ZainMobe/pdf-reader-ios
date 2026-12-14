@@ -279,6 +279,7 @@ struct ExportResultView: View {
             Button("Done") {
                 Haptics.impact(.light)
                 onDone()
+                InterstitialAdController.shared.toolCompleted()
             }
             .font(.subheadline.weight(.semibold))
         }

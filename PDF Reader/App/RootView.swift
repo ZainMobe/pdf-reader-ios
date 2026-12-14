@@ -67,6 +67,21 @@ struct RootView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        #if DEBUG
+        .task { await ScreenshotDemo.shared.start() }
+        .onChange(of: ScreenshotDemo.shared.tabToken) { _, _ in
+            switch ScreenshotDemo.shared.tab {
+            case .library: selection = .library
+            case .ai: selection = .ai
+            case .add: selection = .add
+            case .tools: selection = .tools
+            case .settings: selection = .settings
+            }
+        }
+        .onChange(of: ScreenshotDemo.shared.askDismissToken) { _, _ in
+            showingAskLibrary = false
+        }
+        #endif
         .onChange(of: selection) { _, tab in
             AppAnalytics.log(.tabSelected, [.tab: tab.analyticsName])
         }
@@ -144,6 +159,14 @@ struct RootView: View {
             }
         }
         .onChange(of: hasSeenOnboarding) { _, seen in
+            if seen {
+                // The ad consent message waits for onboarding; ask now that
+                // it's out of the way (no scene activation happens in between).
+                Task {
+                    try? await Task.sleep(for: .milliseconds(600))
+                    await AdsManager.shared.sceneDidBecomeActive(hasSeenOnboarding: true)
+                }
+            }
             guard seen, let action = actionAfterOnboarding else { return }
             actionAfterOnboarding = nil
             // Let the onboarding cover finish dismissing before presenting.

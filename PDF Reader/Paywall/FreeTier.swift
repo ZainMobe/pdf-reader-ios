@@ -64,6 +64,16 @@ enum FreeTier {
         return true
     }
 
+    /// Gives back one use of `feature` for today (a rewarded ad was watched).
+    /// Returns false when nothing was used yet, so there is nothing to give back.
+    @discardableResult
+    static func grantBonus(_ feature: ProFeature) -> Bool {
+        let current = used(feature)
+        guard current > 0 else { return false }
+        UserDefaults.standard.set(current - 1, forKey: key(feature))
+        return true
+    }
+
     /// Text for the paywall after a block, e.g. "You've used today's 3 free AI actions."
     static var paywallMessage: String? {
         guard let feature = lastBlocked else { return nil }
