@@ -50,7 +50,7 @@ struct FormFillSheet: View {
                 Label("Form Filled", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.tint)
             } description: {
-                Text("Applied \(applied) suggestion\(applied == 1 ? "" : "s"). Close to see the updated PDF.")
+                Text("Applied ^[\(applied) suggestion](inflect: true). Close to see the updated PDF.")
             } actions: {
                 Button("Done") { dismiss() }
                     .compatGlassButtonStyle(prominent: true)

@@ -132,7 +132,7 @@ struct PDFToImagesView: View {
                     }
                     if let selectedDoc {
                         Text(allPages
-                             ? "\(selectedDoc.pageCount) \(selectedDoc.pageCount == 1 ? "image" : "images") will be created."
+                             ? String(localized: "^[\(selectedDoc.pageCount) image](inflect: true) will be created.")
                              : rangeSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -160,7 +160,7 @@ struct PDFToImagesView: View {
         guard pageCount > 0 else { return "" }
         do {
             let pages = try PageRange.parse(rangeText, pageCount: pageCount)
-            return "\(PageRange.describe(pages)) · \(pages.count) \(pages.count == 1 ? "image" : "images")"
+            return String(localized: "\(PageRange.describe(pages)) · ^[\(pages.count) image](inflect: true)")
         } catch {
             return rangeText.isEmpty ? "Enter pages to export." : error.localizedDescription
         }
@@ -251,15 +251,14 @@ struct PDFToImagesView: View {
             outputDirectory = dir
 
             let count = written.count
-            let noun = count == 1 ? "image" : "images"
-            var summary = "\(count) \(fmt.title) \(noun) from \u{201C}\(doc.title)\u{201D}"
+            var summary = String(localized: "^[\(count) \(fmt.title) image](inflect: true) from \u{201C}\(doc.title)\u{201D}")
             if lowestDPI < dpi - 0.5 {
                 summary += " " + String(localized: "at up to \(Int(dpi)) DPI (large pages reduced, lowest \(Int(lowestDPI.rounded())) DPI)")
             } else {
                 summary += " " + String(localized: "at \(Int(dpi)) DPI")
             }
             if written.count < total {
-                summary += " (\(total - written.count) \(total - written.count == 1 ? "page" : "pages") couldn't be rendered)"
+                summary += " " + String(localized: "(^[\(total - written.count) page](inflect: true) couldn't be rendered)")
             }
 
             if dest == .photos {
@@ -320,7 +319,7 @@ struct PDFToImagesView: View {
             do {
                 try await addToPhotos(files)
                 Haptics.success()
-                photosMessage = "\(files.count) \(files.count == 1 ? "image" : "images") added to your photo library."
+                photosMessage = String(localized: "^[\(files.count) image](inflect: true) added to your photo library.")
             } catch {
                 self.error = "Photos didn't accept the images: \(error.localizedDescription)"
             }

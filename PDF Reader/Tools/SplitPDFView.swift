@@ -200,7 +200,7 @@ struct SplitPDFView: View {
                 .foregroundStyle(.secondary)
             case .everyN:
                 Stepper(value: $pagesPerPart, in: 1...(lastPage - 1)) {
-                    Text("\(pagesPerPart) \(pagesPerPart == 1 ? "page" : "pages") per part")
+                    Text("^[\(pagesPerPart) page](inflect: true) per part")
                 }
                 let parts = (doc.pageCount + pagesPerPart - 1) / max(pagesPerPart, 1)
                 Text("Creates \(parts) documents. The original keeps all its pages.")
@@ -214,7 +214,7 @@ struct SplitPDFView: View {
                     Text("To page \(rangeTo)")
                 }
                 let count = max(rangeTo - rangeFrom + 1, 1)
-                Text("\(count) \(count == 1 ? "page" : "pages") will be copied into a new document. The original keeps all its pages.")
+                Text("^[\(count) page](inflect: true) will be copied into a new document. The original keeps all its pages.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

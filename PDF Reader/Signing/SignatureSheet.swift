@@ -339,9 +339,9 @@ struct SignatureSheet: View {
 
     private func defaultName() -> String {
         switch creationMode {
-        case .draw: "Drawn Signature \(signatures.count + 1)"
+        case .draw: String(localized: "Drawn Signature \(signatures.count + 1)")
         case .type: typedText.trimmingCharacters(in: .whitespaces)
-        case .importPhoto: "Imported Signature \(signatures.count + 1)"
+        case .importPhoto: String(localized: "Imported Signature \(signatures.count + 1)")
         }
     }
 

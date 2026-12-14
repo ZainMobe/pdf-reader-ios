@@ -287,7 +287,7 @@ struct ChatSheet: View {
                 ForEach(Self.suggestedPrompts) { prompt in
                     Button {
                         Haptics.impact(.light)
-                        chat?.send(prompt.prompt, suggested: true)
+                        chat?.send(String(localized: prompt.prompt), suggested: true)
                     } label: {
                         SuggestedPromptCard(prompt: prompt)
                     }
@@ -394,8 +394,8 @@ struct ChatSheet: View {
 private struct SuggestedPrompt: Identifiable {
     let id = UUID()
     let icon: String
-    let title: String
-    let prompt: String
+    let title: LocalizedStringResource
+    let prompt: LocalizedStringResource
     let tint: Color
 }
 

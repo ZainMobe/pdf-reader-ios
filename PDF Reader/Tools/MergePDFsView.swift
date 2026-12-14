@@ -105,7 +105,7 @@ struct MergePDFsView: View {
 
     private var selectionSummary: String {
         let pages = selected.reduce(0) { $0 + $1.pageCount }
-        return "\(selected.count) \(selected.count == 1 ? "document" : "documents") selected, \(pages) \(pages == 1 ? "page" : "pages") in total"
+        return String(localized: "^[\(selected.count) document](inflect: true) selected, ^[\(pages) page](inflect: true) in total")
     }
 
     private var mergeLabel: String {

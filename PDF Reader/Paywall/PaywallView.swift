@@ -319,10 +319,10 @@ struct PaywallView: View {
 
         let value = intro.subscriptionPeriod.value
         switch intro.subscriptionPeriod.unit {
-        case .day: return String(localized: "\(value)-day free trial")
-        case .week: return String(localized: "\(value)-week free trial")
-        case .month: return String(localized: "\(value)-month free trial")
-        case .year: return String(localized: "\(value)-year free trial")
+        case .day: return String(localized: "Free trial: ^[\(value) day](inflect: true)")
+        case .week: return String(localized: "Free trial: ^[\(value) week](inflect: true)")
+        case .month: return String(localized: "Free trial: ^[\(value) month](inflect: true)")
+        case .year: return String(localized: "Free trial: ^[\(value) year](inflect: true)")
         }
     }
 

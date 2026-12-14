@@ -595,7 +595,7 @@ private struct DocumentPickerRow: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
-                Text("\(document.pageCount) page\(document.pageCount == 1 ? "" : "s")")
+                Text("^[\(document.pageCount) page](inflect: true)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -671,7 +671,7 @@ private struct ActionPickerSheet: View {
                 Text(document.title)
                     .font(.headline)
                     .lineLimit(2)
-                Text("\(document.pageCount) page\(document.pageCount == 1 ? "" : "s")")
+                Text("^[\(document.pageCount) page](inflect: true)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

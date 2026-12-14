@@ -562,9 +562,7 @@ struct LibraryHomeView: View {
             ContentUnavailableView {
                 Label("Nothing in \u{201C}\(folder.name)\u{201D}", systemImage: "folder")
             } description: {
-                Text(activeFilter == .all
-                     ? "Use a document's context menu to move it into this folder."
-                     : "No \(activeFilter.title.lowercased()) documents in this folder.")
+                Text(activeFilter.emptyInFolderMessage)
             } actions: {
                 Button("Show All Documents") {
                     selectedFolder = nil
@@ -941,11 +939,20 @@ enum SmartFilter: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .all: "All"
-        case .recent: "Recent"
-        case .favorites: "Favorites"
-        case .signed: "Signed"
-        case .unread: "Unread"
+        case .all: String(localized: "All")
+        case .recent: String(localized: "Recent")
+        case .favorites: String(localized: "Favorites")
+        case .signed: String(localized: "Signed")
+        case .unread: String(localized: "Unread")
+        }
+    }
+    var emptyInFolderMessage: String {
+        switch self {
+        case .all: String(localized: "Use a document's context menu to move it into this folder.")
+        case .recent: String(localized: "No recent documents in this folder.")
+        case .favorites: String(localized: "No favorite documents in this folder.")
+        case .signed: String(localized: "No signed documents in this folder.")
+        case .unread: String(localized: "No unread documents in this folder.")
         }
     }
     var systemImage: String {

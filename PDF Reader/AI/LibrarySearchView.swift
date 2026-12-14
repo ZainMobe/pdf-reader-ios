@@ -151,7 +151,7 @@ struct LibrarySearchView: View {
             )
         } else {
             VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
-                Text("Searches \(documentsWithTextCount) \(documentsWithTextCount == 1 ? "document" : "documents") on this device. \(answerDescription)")
+                Text("Searches ^[\(documentsWithTextCount) document](inflect: true) on this device. \(answerDescription)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 if AIEngine.availability() == .needsCloudConsent {

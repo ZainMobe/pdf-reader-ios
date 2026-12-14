@@ -171,7 +171,7 @@ struct PDFToWordView: View {
                 AppAnalytics.toolCompleted(.pdfToWord, startedAt: started, pageCount: pageCount, [.format: ext, .option: embed ? "embed_scans" : "text_only"])
                 result = ExportResult(
                     title: resultTitle,
-                    summary: "\(pageCount) \(pageCount == 1 ? "page" : "pages") from \u{201C}\(doc.title)\u{201D} · \(size)",
+                    summary: String(localized: "^[\(pageCount) page](inflect: true) from \u{201C}\(doc.title)\u{201D} · \(size)"),
                     files: [output.file],
                     textExcerpt: isWord ? nil : output.excerpt
                 )

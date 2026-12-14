@@ -168,7 +168,7 @@ struct FolderManagerView: View {
                 } else {
                     Text(count == 0
                          ? "The folder will be removed."
-                         : "The \(count) \(count == 1 ? "document" : "documents") inside stay in your Library; only the folder is removed.")
+                         : "^[\(count) document](inflect: true) inside will stay in your Library; only the folder is removed.")
                 }
             }
             .confirmationDialog(

@@ -206,8 +206,8 @@ struct ReaderView: View {
                 if r.marks > 0 { entitlements.recordUse(.editing) }
                 AppAnalytics.log(.redactionMarked, [.option: "find", .marks: r.marks, .pages: r.pages])
                 findRedactResult = r.marks == 0
-                    ? "No matches for \"\(findRedactText)\"."
-                    : "Marked \(r.marks) \(r.marks == 1 ? "match" : "matches") on \(r.pages) \(r.pages == 1 ? "page" : "pages"). Review them, then choose Apply Redactions."
+                    ? String(localized: "No matches for \u{201C}\(findRedactText)\u{201D}.")
+                    : String(localized: "Marked ^[\(r.marks) match](inflect: true) on ^[\(r.pages) page](inflect: true). Review them, then choose Apply Redactions.")
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -222,7 +222,7 @@ struct ReaderView: View {
             Text(redactionResultMessage ?? findRedactResult ?? "")
         }
         .confirmationDialog(
-            "Apply \(controller.pendingRedactionCount) \(controller.pendingRedactionCount == 1 ? "redaction" : "redactions")?",
+            "Apply ^[\(controller.pendingRedactionCount) redaction](inflect: true)?",
             isPresented: $showingApplyRedactions,
             titleVisibility: .visible
         ) {
@@ -770,7 +770,7 @@ struct ReaderView: View {
                         guard permitted(.modifyContent) else { return }
                         showingApplyRedactions = true
                     } label: {
-                        Label("Apply \(controller.pendingRedactionCount) \(controller.pendingRedactionCount == 1 ? "Redaction" : "Redactions")", systemImage: "eye.slash.fill")
+                        Label("Apply ^[\(controller.pendingRedactionCount) Redaction](inflect: true)", systemImage: "eye.slash.fill")
                     }
                     Button {
                         AppAnalytics.log(.redactionMarked, [.option: "clear", .marks: controller.pendingRedactionCount])
@@ -1111,7 +1111,7 @@ struct ReaderView: View {
                     document.fileSize = refreshed.size ?? document.fileSize
                     document.thumbnailData = refreshed.thumbnail
                 }
-                redactionResultMessage = "Removed content under \(result.marksApplied) \(result.marksApplied == 1 ? "mark" : "marks") on \(result.pagesRedacted) \(result.pagesRedacted == 1 ? "page" : "pages")."
+                redactionResultMessage = String(localized: "Removed content under ^[\(result.marksApplied) mark](inflect: true) on ^[\(result.pagesRedacted) page](inflect: true).")
             } catch {
                 AppAnalytics.log(.redactionApplied, [.success: false, .errorType: AppAnalytics.errorLabel(error)])
                 redactionError = error.localizedDescription

@@ -330,7 +330,7 @@ struct TranslateSheet: View {
         HStack(spacing: DesignSystem.Spacing.xs) {
             Image(systemName: "checkmark.seal.fill")
                 .foregroundStyle(.green)
-            Text("Translated PDF ready · \(pageCount) page\(pageCount == 1 ? "" : "s")")
+            Text("Translated PDF ready · ^[\(pageCount) page](inflect: true)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             Spacer()
