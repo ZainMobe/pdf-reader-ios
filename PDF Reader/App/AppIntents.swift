@@ -107,6 +107,7 @@ struct MergePDFsIntent: AppIntent {
         for file in files {
             guard let pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
             if pdf.isLocked { throw IntentError.locked(file.filename) }
+            if !pdf.allowsDocumentAssembly { throw IntentError.restricted(file.filename) }
             for i in 0..<pdf.pageCount {
                 if let page = pdf.page(at: i), let copy = page.copy() as? PDFPage {
                     merged.insert(copy, at: merged.pageCount)
@@ -208,6 +209,7 @@ struct ExtractTextIntent: AppIntent {
         }
         guard let pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
         if pdf.isLocked { throw IntentError.locked(file.filename) }
+        if !pdf.allowsCopying { throw IntentError.copyRestricted(file.filename) }
         let text = try PDFExport.text(from: pdf, fallbackOCR: nil)
         await MainActor.run {
             EntitlementStore.shared.recordUse(.tool)
@@ -249,6 +251,8 @@ enum IntentError: Error, CustomLocalizedStringResourceConvertible {
     case unsupported
     case unreadable(String)
     case locked(String)
+    case restricted(String)
+    case copyRestricted(String)
     case needsPro
     case failed
 
@@ -258,6 +262,8 @@ enum IntentError: Error, CustomLocalizedStringResourceConvertible {
         case .unsupported: "Only PDFs and images are supported."
         case .unreadable(let name): "\(name) couldn't be read as a PDF."
         case .locked(let name): "\(name) is password protected. Remove the password in PDF Editor first."
+        case .restricted(let name): "\(name) doesn't allow its pages to be combined with other files."
+        case .copyRestricted(let name): "\(name) doesn't allow its text to be copied."
         case .needsPro: "You've used today's free Pro tools. Open PDF Editor to upgrade to Pro, or try again tomorrow."
         case .failed: "The PDF couldn't be created."
         }

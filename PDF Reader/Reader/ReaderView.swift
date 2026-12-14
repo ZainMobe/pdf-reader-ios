@@ -71,6 +71,13 @@ struct ReaderView: View {
     @State private var session = ReadingSessionTracker()
     @State private var paywallSource: AnalyticsSource = .reader
     @State private var inkSource: AnalyticsSource = .reader
+    @State private var deniedMessage: String?
+    @State private var markupToDelete: EditableAnnotation?
+    @State private var showingGoToPage = false
+    @State private var goToPageText = ""
+    @State private var goToPageError: String?
+    @State private var exportError: String?
+    @State private var forgetPasswordOnClose = false
     private let openSource: AnalyticsSource?
 
     init(document: Document, openSource: AnalyticsSource? = nil) {
@@ -94,6 +101,10 @@ struct ReaderView: View {
     @Environment(\.requestReview) private var requestReview
 
     var body: some View {
+        readerDialogs(for: readerContent)
+    }
+
+    private var readerContent: some View {
         Group {
             if isPreparing {
                 ProgressView("Opening…")
@@ -113,7 +124,12 @@ struct ReaderView: View {
                     theme: readerTheme,
                     onPencilAction: { startInk(source: .readerPencil) },
                     onAnnotationTapped: { annotation in
-                        editingAnnotation = EditableAnnotation(annotation: annotation)
+                        guard permitted(.annotate) else { return }
+                        if ReaderController.isUserEditable(annotation) {
+                            editingAnnotation = EditableAnnotation(annotation: annotation)
+                        } else {
+                            markupToDelete = EditableAnnotation(annotation: annotation)
+                        }
                     }
                 )
                 .id(pdfReloadToken)
@@ -147,8 +163,8 @@ struct ReaderView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if !isLocked && controller.canUndo {
-                undoFloatingButton
+            if !isLocked && (controller.canUndo || controller.canRedo) {
+                historyButtons
                     .transition(.scale.combined(with: .opacity))
             }
         }
@@ -180,6 +196,7 @@ struct ReaderView: View {
         }
         .animation(DesignSystem.Motion.snappy, value: readAloud.state)
         .animation(DesignSystem.Motion.snappy, value: controller.canUndo)
+        .animation(DesignSystem.Motion.snappy, value: controller.canRedo)
         .animation(DesignSystem.Motion.snappy, value: controller.isRedactingArea)
         .alert("Find and Mark for Redaction", isPresented: $showingFindRedact) {
             TextField("Text to redact", text: $findRedactText)
@@ -253,7 +270,7 @@ struct ReaderView: View {
         .preferredColorScheme(readerTheme.prefersDarkChrome ? .dark : nil)
         .sheet(isPresented: $showingReflow) {
             ReflowReaderView(document: document, startPage: controller.currentPageIndex ?? 0) { page in
-                controller.goToPage(page)
+                _ = controller.goToPage(page)
             }
         }
         .navigationTitle(document.title)
@@ -278,15 +295,18 @@ struct ReaderView: View {
                 } label: {
                     Label("Find", systemImage: "magnifyingglass")
                 }
+                .disabled(!isReadable)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    controller.flushSave()
                     sidebarSnapshotPageIndex = controller.currentPageIndex ?? 0
                     AppAnalytics.readerAction(.browseSidebar)
                     showingSidebar = true
                 } label: {
                     Label("Browse", systemImage: "list.bullet.below.rectangle")
                 }
+                .disabled(!isReadable)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -297,19 +317,24 @@ struct ReaderView: View {
                         systemImage: readAloud.state == .idle ? "speaker.wave.2" : "speaker.slash"
                     )
                 }
+                .disabled(!isReadable && readAloud.state == .idle)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 markupMenu
+                    .disabled(!isReadable)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 editMenu
+                    .disabled(!isReadable)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    guard permitted(.annotate) else { return }
                     // Non-consuming check: the signature allowance is charged
-                    // when a signature is actually placed, not when the
-                    // picker is opened and cancelled.
+                    // when a signature is actually placed and saved, not when
+                    // the picker is opened and cancelled.
                     if entitlements.canUse(.signing) {
+                        controller.flushSave()
                         showingSignatureSheet = true
                     } else {
                         paywallSource = .reader
@@ -318,10 +343,12 @@ struct ReaderView: View {
                 } label: {
                     proLabel("Sign", systemImage: "signature")
                 }
+                .disabled(!isReadable)
             }
             if AIEngine.availability().isReady || AIEngine.availability() == .needsCloudConsent {
                 ToolbarItem(placement: .topBarTrailing) {
                     aiMenu
+                        .disabled(!isReadable)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -361,8 +388,8 @@ struct ReaderView: View {
             ActivityShareSheet(items: [file.url])
         }
         .sheet(isPresented: $showingPasswordSheet) {
-            PasswordPromptSheet(error: passwordError) { password in
-                attemptUnlock(with: password)
+            PasswordPromptSheet(error: passwordError) { password, remember in
+                attemptUnlock(with: password, remember: remember)
             }
         }
         .sheet(
@@ -391,17 +418,20 @@ struct ReaderView: View {
                 document: document,
                 pageIndex: trigger.pageIndex,
                 signatureImage: trigger.image
-            ) { bounds, rotation in
-                controller.placeSignature(
+            ) { normalizedRect, rotation in
+                let placed = controller.placeSignature(
                     trigger.image,
-                    bounds: bounds,
+                    normalizedRect: normalizedRect,
                     rotationDegrees: rotation,
                     onPageAt: trigger.pageIndex
                 )
+                guard placed else { return }
                 AppAnalytics.log(.signaturePlaced, [.pageBucket: AppAnalytics.pageBucket(document.pageCount)])
                 AppAnalytics.feature(.signature, source: AnalyticsSource.reader.rawValue)
                 document.isSigned = true
-                entitlements.recordUse(.signing)
+                controller.performAfterNextSave {
+                    EntitlementStore.shared.recordUse(.signing)
+                }
                 ReviewPrompt.requestIfNeeded(using: requestReview)
             }
         }
@@ -412,16 +442,17 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $showingInkSheet) {
-            InkSheet(document: document, pageIndex: inkPageIndex) { image in
-                controller.stampInk(image, onPageAt: inkPageIndex)
-                AppAnalytics.annotation(.ink, source: inkSource)
+            InkSheet(document: document, pageIndex: inkPageIndex) { image, normalizedRect in
+                if controller.stampInk(image, normalizedRect: normalizedRect, onPageAt: inkPageIndex) {
+                    AppAnalytics.annotation(.ink, source: inkSource)
+                }
             }
         }
         .sheet(isPresented: $showingSidebar) {
             ReaderSidebarView(
                 document: document,
                 currentPageIndex: sidebarSnapshotPageIndex,
-                onNavigatePage: { index in controller.goToPage(index) },
+                onNavigatePage: { index in _ = controller.goToPage(index) },
                 onNavigateDestination: { index, point in controller.go(toPageIndex: index, point: point) },
                 onNavigateAnnotation: { index, bounds in controller.navigate(toAnnotationAtPageIndex: index, bounds: bounds) }
             )
@@ -482,8 +513,9 @@ struct ReaderView: View {
                 didApplyDefaults = true
             }
             await prepareDocument()
-            document.lastOpenedAt = Date()
-            document.isUnread = false
+            if !openFailed && !isLocked {
+                markOpened()
+            }
             logOpenIfNeeded()
         }
         .onChange(of: displayMode) { old, new in
@@ -504,8 +536,11 @@ struct ReaderView: View {
             // after the reader is popped.
             readAloud.stop()
             placementHintTask?.cancel()
-            controller.flushSave()
+            controller.flushSaveOnLeave()
             controller.disconnect()
+            if forgetPasswordOnClose {
+                forgetSessionPassword()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             // Flush pending annotation saves before the app suspends. Without
@@ -520,17 +555,140 @@ struct ReaderView: View {
         }
     }
 
+    private func readerDialogs(for content: some View) -> some View {
+        content
+            .alert("Not Allowed", isPresented: Binding(
+                get: { deniedMessage != nil }, set: { if !$0 { deniedMessage = nil } }
+            )) {
+                Button("OK") { deniedMessage = nil }
+            } message: {
+                Text(deniedMessage ?? "")
+            }
+            .confirmationDialog(
+                markupToDelete.map { ReaderController.markupTitle(for: $0.annotation) } ?? "",
+                isPresented: Binding(
+                    get: { markupToDelete != nil }, set: { if !$0 { markupToDelete = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: markupToDelete
+            ) { item in
+                Button("Delete", role: .destructive) {
+                    controller.removeAnnotation(item.annotation)
+                    AppAnalytics.log(.readerAction, [.action: "delete_markup", .option: item.annotation.type ?? ""])
+                    markupToDelete = nil
+                }
+                Button("Cancel", role: .cancel) { markupToDelete = nil }
+            }
+            .alert("Go to Page", isPresented: $showingGoToPage) {
+                TextField("Page number", text: $goToPageText)
+                    .keyboardType(.numberPad)
+                Button("Go") { goToTypedPage() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Enter a page number from 1 to \(controller.pageCount).")
+            }
+            .alert("Can't Go to That Page", isPresented: Binding(
+                get: { goToPageError != nil }, set: { if !$0 { goToPageError = nil } }
+            )) {
+                Button("OK") { goToPageError = nil }
+            } message: {
+                Text(goToPageError ?? "")
+            }
+            .alert("Couldn't Export Annotations", isPresented: Binding(
+                get: { exportError != nil }, set: { if !$0 { exportError = nil } }
+            )) {
+                Button("OK") { exportError = nil }
+            } message: {
+                Text(exportError ?? "")
+            }
+            .alert("Nothing to Read", isPresented: Binding(
+                get: { readAloud.unavailableMessage != nil }, set: { if !$0 { readAloud.unavailableMessage = nil } }
+            )) {
+                Button("OK") { readAloud.unavailableMessage = nil }
+            } message: {
+                Text(readAloud.unavailableMessage ?? "")
+            }
+    }
+
+    private var isReadable: Bool {
+        !isPreparing && !openFailed && !isLocked
+    }
+
+    private func permitted(_ action: PDFProtection.Action) -> Bool {
+        do {
+            try controller.protection.require(action)
+            return true
+        } catch {
+            Haptics.warning()
+            deniedMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func markUp(_ subtype: PDFAnnotationSubtype) {
+        guard permitted(.annotate) else { return }
+        guard controller.markUpSelection(subtype) else { return }
+        let option: String
+        if subtype == .underline {
+            option = "underline"
+        } else if subtype == .strikeOut {
+            option = "strikethrough"
+        } else {
+            option = UserDefaults.standard.string(forKey: AppSettings.highlightColor) ?? "yellow"
+        }
+        AppAnalytics.annotation(.highlight, [.option: option])
+    }
+
+    private func markOpened() {
+        document.lastOpenedAt = Date()
+        document.isUnread = false
+    }
+
+    private func goToTypedPage() {
+        let count = controller.pageCount
+        let typed = goToPageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            let number = Int(typed),
+            number >= 1,
+            number <= count,
+            controller.goToPage(number - 1)
+        else {
+            Haptics.warning()
+            goToPageError = String(localized: "Enter a page number from 1 to \(count).")
+            return
+        }
+        AppAnalytics.log(.readerAction, [.action: "go_to_page"])
+    }
+
+    private func forgetSessionPassword() {
+        let url = document.fileURL
+        let secret = DocumentPasswordStore.ownerSecret(for: url)
+        DocumentPasswordStore.remove(for: url)
+        if let secret {
+            DocumentPasswordStore.storeOwnerSecret(secret, for: url)
+        }
+        forgetPasswordOnClose = false
+    }
+
     private var markupMenu: some View {
         Menu {
             Button {
-                if controller.highlightSelection() {
-                    let color = UserDefaults.standard.string(forKey: AppSettings.highlightColor) ?? "yellow"
-                    AppAnalytics.annotation(.highlight, [.option: color])
-                }
+                markUp(.highlight)
             } label: {
                 Label("Highlight Selection", systemImage: "highlighter")
             }
             Button {
+                markUp(.underline)
+            } label: {
+                Label("Underline Selection", systemImage: "underline")
+            }
+            Button {
+                markUp(.strikeOut)
+            } label: {
+                Label("Strike Through Selection", systemImage: "strikethrough")
+            }
+            Button {
+                guard permitted(.annotate) else { return }
                 noteText = ""
                 showingNotePrompt = true
             } label: {
@@ -549,6 +707,7 @@ struct ReaderView: View {
     private var editMenu: some View {
         Menu {
             Button {
+                guard permitted(.annotate) else { return }
                 // Charged when the text is actually added, not on Cancel.
                 if entitlements.canUse(.editing) {
                     showingAddText = true
@@ -561,6 +720,7 @@ struct ReaderView: View {
             }
             Menu {
                 Button {
+                    guard permitted(.modifyContent) else { return }
                     // Nothing selected is a no-op; don't charge for it.
                     guard controller.hasTextSelection else {
                         Haptics.warning()
@@ -578,7 +738,7 @@ struct ReaderView: View {
                     if controller.isRedactingArea {
                         // Turning the mode off is free.
                         controller.isRedactingArea = false
-                    } else {
+                    } else if permitted(.modifyContent) {
                         gated {
                             controller.isRedactingArea = true
                             AppAnalytics.log(.redactionMarked, [.option: "area_mode"])
@@ -590,6 +750,7 @@ struct ReaderView: View {
                           systemImage: controller.isRedactingArea ? "xmark.rectangle" : "rectangle.dashed")
                 }
                 Button {
+                    guard permitted(.modifyContent) else { return }
                     // The allowance is charged in the alert's "Mark All"
                     // action once matches are actually marked.
                     if entitlements.canUse(.editing) {
@@ -606,6 +767,7 @@ struct ReaderView: View {
                 if controller.pendingRedactionCount > 0 {
                     Divider()
                     Button(role: .destructive) {
+                        guard permitted(.modifyContent) else { return }
                         showingApplyRedactions = true
                     } label: {
                         Label("Apply \(controller.pendingRedactionCount) \(controller.pendingRedactionCount == 1 ? "Redaction" : "Redactions")", systemImage: "eye.slash.fill")
@@ -621,17 +783,23 @@ struct ReaderView: View {
                 proItem("Redact", systemImage: "rectangle.fill")
             }
             Button {
-                gated {
+                if entitlements.canUse(.tool) {
+                    controller.flushSave()
                     AppAnalytics.toolOpened(.watermark, source: .reader)
                     showingWatermarkSheet = true
+                } else {
+                    paywallSource = .reader
+                    showingPaywall = true
                 }
             } label: {
-                proItem("Add Watermark", systemImage: "drop")
+                proItem("Add Watermark", systemImage: "drop", feature: .tool)
             }
             Divider()
             Button {
+                guard permitted(.assemblePages) else { return }
                 // Charged when the page editor saves, not on Cancel.
                 if entitlements.canUse(.editing) {
+                    controller.flushSave()
                     showingPageEditor = true
                 } else {
                     paywallSource = .reader
@@ -651,25 +819,25 @@ struct ReaderView: View {
                 logAITap(.summarize)
                 aiGated { showingSummary = true }
             } label: {
-                proItem("Summarize", systemImage: "text.alignleft")
+                proItem("Summarize", systemImage: "text.alignleft", feature: .aiAction)
             }
             Button {
                 logAITap(.chat)
                 aiGated { showingChat = true }
             } label: {
-                proItem("Chat with PDF", systemImage: "message")
+                proItem("Chat with PDF", systemImage: "message", feature: .aiAction)
             }
             Button {
                 logAITap(.translate)
                 aiGated { showingTranslate = true }
             } label: {
-                proItem("Translate", systemImage: "character.bubble")
+                proItem("Translate", systemImage: "character.bubble", feature: .aiAction)
             }
             Button {
                 logAITap(.extract)
                 aiGated { showingExtract = true }
             } label: {
-                proItem("Extract Data", systemImage: "tablecells")
+                proItem("Extract Data", systemImage: "tablecells", feature: .aiAction)
             }
             Button {
                 // Auto-Fill charges its free-tier use on Apply.
@@ -683,7 +851,7 @@ struct ReaderView: View {
                     }
                 }
             } label: {
-                proItem("Auto-Fill Form", systemImage: "checklist")
+                proItem("Auto-Fill Form", systemImage: "checklist", feature: .aiAction)
             }
         } label: {
             proLabel("AI", systemImage: "sparkles")
@@ -714,20 +882,33 @@ struct ReaderView: View {
                 }
             }
             Button {
+                goToPageText = ""
+                showingGoToPage = true
+            } label: {
+                Label("Go to Page…", systemImage: "arrow.right.doc.on.clipboard")
+            }
+            .disabled(!isReadable)
+            Button {
                 AppAnalytics.readerAction(.textView)
                 showingReflow = true
             } label: {
                 Label("Text View", systemImage: "text.justify.left")
             }
+            .disabled(!isReadable)
             Divider()
             Button {
-                if let url = AnnotationExporter.export(document) {
+                controller.flushSave()
+                do {
+                    let url = try AnnotationExporter.export(document)
                     AppAnalytics.readerAction(.exportAnnotations)
                     exportedAnnotations = ExportedFile(url: url)
+                } catch {
+                    exportError = error.localizedDescription
                 }
             } label: {
                 Label("Export Annotations", systemImage: "square.and.arrow.up.on.square")
             }
+            .disabled(!isReadable)
             Button {
                 AppAnalytics.readerAction(.documentInfo)
                 showingInfo = true
@@ -747,19 +928,35 @@ struct ReaderView: View {
         }
     }
 
-    private var undoFloatingButton: some View {
-        Button {
-            controller.undoLastEdit()
-            AppAnalytics.log(.annotationUndone)
-            AppAnalytics.feature(.undo, source: AnalyticsSource.reader.rawValue)
-        } label: {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
+    private var historyButtons: some View {
+        HStack(spacing: DesignSystem.Spacing.s) {
+            Button {
+                controller.undoLastEdit()
+                AppAnalytics.log(.annotationUndone)
+                AppAnalytics.feature(.undo, source: AnalyticsSource.reader.rawValue)
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .compatGlassButtonStyle()
+            .clipShape(Circle())
+            .disabled(!controller.canUndo)
+            .accessibilityLabel("Undo last edit")
+            if controller.canRedo {
+                Button {
+                    controller.redoLastEdit()
+                    AppAnalytics.log(.readerAction, [.action: "redo"])
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .compatGlassButtonStyle()
+                .clipShape(Circle())
+                .accessibilityLabel("Redo edit")
+            }
         }
-        .compatGlassButtonStyle()
-        .clipShape(Circle())
-        .accessibilityLabel("Undo last edit")
         .padding(.trailing, DesignSystem.Spacing.m)
         .padding(.top, DesignSystem.Spacing.s)
     }
@@ -842,7 +1039,7 @@ struct ReaderView: View {
     /// Now the password goes to the Keychain and the file is left exactly as it
     /// is. Stripping the protection permanently is a separate, explicit action:
     /// Tools -> Remove Password.
-    private func attemptUnlock(with password: String) {
+    private func attemptUnlock(with password: String, remember: Bool) {
         guard let pdf = PDFDocument(url: document.fileURL) else {
             passwordError = "Couldn't open document."
             return
@@ -853,6 +1050,7 @@ struct ReaderView: View {
             return
         }
         DocumentPasswordStore.store(password, for: document.fileURL)
+        forgetPasswordOnClose = !remember
         // A locked file is imported with no page count; fill it in now that
         // the document can be read.
         if document.pageCount != pdf.pageCount, pdf.pageCount > 0 {
@@ -863,6 +1061,23 @@ struct ReaderView: View {
         passwordError = nil
         showingPasswordSheet = false
         pdfReloadToken = UUID()
+        markOpened()
+        refreshAfterUnlock()
+    }
+
+    private func refreshAfterUnlock() {
+        let url = document.fileURL
+        ThumbnailCache.shared.invalidate(document.id)
+        Task {
+            let thumbnail = await Task.detached(priority: .utility) { () -> Data? in
+                if let pdf = PDFDocument.opened(at: url), !pdf.isLocked, pdf.isEncrypted {
+                    let text = pdf.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !text.isEmpty { LockedTextStore.store(text, for: url) }
+                }
+                return ThumbnailGenerator.persistableThumbnailData(at: url)
+            }.value
+            if let thumbnail { document.thumbnailData = thumbnail }
+        }
     }
 
     private func applyRedactions() {
@@ -876,14 +1091,23 @@ struct ReaderView: View {
                 // The text layer changed: refresh the searchable text and
                 // the Library thumbnail so nothing redacted lingers in search.
                 let url = document.fileURL
-                let refreshed = await Task.detached(priority: .userInitiated) { () -> (text: String?, pages: Int, size: Int64?, thumbnail: Data?)? in
+                let refreshed = await Task.detached(priority: .userInitiated) { () -> (text: String?, pages: Int, size: Int64?, thumbnail: Data?, encrypted: Bool)? in
                     guard let pdf = PDFDocument.opened(at: url) else { return nil }
                     let body = pdf.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64
-                    return (body.isEmpty ? nil : body, pdf.pageCount, size, ThumbnailGenerator.persistableThumbnailData(at: url))
+                    return (body.isEmpty ? nil : body, pdf.pageCount, size, ThumbnailGenerator.persistableThumbnailData(at: url), pdf.isEncrypted)
                 }.value
                 if let refreshed {
-                    document.ocrText = refreshed.text
+                    if refreshed.encrypted {
+                        if let text = refreshed.text {
+                            LockedTextStore.store(text, for: url)
+                        } else {
+                            LockedTextStore.remove(for: url)
+                        }
+                        document.ocrText = nil
+                    } else {
+                        document.ocrText = refreshed.text
+                    }
                     document.pageCount = refreshed.pages
                     document.fileSize = refreshed.size ?? document.fileSize
                     document.thumbnailData = refreshed.thumbnail
@@ -909,7 +1133,8 @@ struct ReaderView: View {
     }
 
     private func startInk(source: AnalyticsSource) {
-        guard let index = controller.currentPageIndex else { return }
+        guard isReadable, permitted(.annotate), let index = controller.currentPageIndex else { return }
+        controller.flushSave()
         inkSource = source
         inkPageIndex = index
         showingInkSheet = true
@@ -951,7 +1176,7 @@ struct ReaderView: View {
         if readAloud.state == .idle {
             AppAnalytics.readerAction(.readAloud)
             readAloud.onPageChange = { index in
-                controller.goToPage(index)
+                _ = controller.goToPage(index)
             }
             readAloud.start(document: document, fromPage: controller.currentPageIndex ?? 0)
         } else {
@@ -974,7 +1199,12 @@ struct ReaderView: View {
 
     private func aiGated(_ action: @escaping () -> Void) {
         withCloudConsent {
-            gated(.aiAction, action)
+            if entitlements.canUse(.aiAction) {
+                action()
+            } else {
+                paywallSource = .reader
+                showingPaywall = true
+            }
         }
     }
 

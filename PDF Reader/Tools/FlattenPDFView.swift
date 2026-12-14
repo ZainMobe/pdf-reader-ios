@@ -98,7 +98,7 @@ struct FlattenPDFView: View {
                 AppAnalytics.toolCompleted(.flatten, startedAt: started, pageCount: result.pageCount, [.value: replace ? "replace" : "copy"])
                 success = ToolSuccessResult(
                     title: "PDF Flattened",
-                    summary: "Annotations and form fields are now part of the page content.",
+                    summary: String(localized: "Annotations and form fields are now part of the page content."),
                     documents: [result]
                 )
             } catch {

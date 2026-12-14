@@ -96,7 +96,7 @@ struct NewBlankPDFView: View {
             AppAnalytics.toolCompleted(.newBlank, pageCount: blank.pageCount, [.option: pageSize.displayName])
             success = ToolSuccessResult(
                 title: "Blank PDF Created",
-                summary: "\(blank.pageCount) \(blank.pageCount == 1 ? "page" : "pages") · \(pageSize.displayName)",
+                summary: String(localized: "^[\(blank.pageCount) page](inflect: true) · \(pageSize.displayName)"),
                 documents: [blank]
             )
         } catch {

@@ -152,7 +152,7 @@ struct WatermarkView: View {
                 AppAnalytics.toolCompleted(.watermark, startedAt: started, pageCount: stamped.pageCount, [.source: analyticsSource.rawValue])
                 success = ToolSuccessResult(
                     title: "Watermark Added",
-                    summary: "Stamped \(stamped.pageCount) \(stamped.pageCount == 1 ? "page" : "pages") with \u{201C}\(trimmed)\u{201D}",
+                    summary: String(localized: "Stamped ^[\(stamped.pageCount) page](inflect: true) with \u{201C}\(trimmed)\u{201D}"),
                     documents: [stamped]
                 )
             } catch {

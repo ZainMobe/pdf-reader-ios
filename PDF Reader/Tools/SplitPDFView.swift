@@ -254,7 +254,7 @@ struct SplitPDFView: View {
                     AppAnalytics.toolCompleted(.split, startedAt: started, pageCount: doc.pageCount, fileCount: 2)
                     success = ToolSuccessResult(
                         title: "PDF Split",
-                        summary: "Created 2 parts: pages 1 to \(at) and pages \(at + 1) to \(doc.pageCount)",
+                        summary: String(localized: "Created 2 parts: pages 1 to \(at) and pages \(at + 1) to \(doc.pageCount)"),
                         documents: [parts.firstPart, parts.secondPart]
                     )
                 case .everyN:
@@ -275,8 +275,8 @@ struct SplitPDFView: View {
                     success = ToolSuccessResult(
                         title: "Pages Extracted",
                         summary: from == to
-                            ? "Copied page \(from) into a new document"
-                            : "Copied pages \(from) to \(to) into a new document",
+                            ? String(localized: "Copied page \(from) into a new document")
+                            : String(localized: "Copied pages \(from) to \(to) into a new document"),
                         documents: [extracted]
                     )
                 }

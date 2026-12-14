@@ -512,10 +512,10 @@ struct ImagesToPDFView: View {
                 AppAnalytics.toolCompleted(.imagesToPDF, startedAt: started, pageCount: count, fileCount: snapshot.count, [.option: searchable ? "ocr" : "no_ocr"])
                 success = ToolSuccessResult(
                     title: "PDF Created",
-                    summary: "\(count) \(count == 1 ? "image" : "images") combined into \(finalTitle)"
-                        + (searchable ? " with searchable text" : ""),
-                    documents: [doc],
-                    meteredFeature: nil
+                    summary: searchable
+                        ? String(localized: "^[\(count) image](inflect: true) combined into \(finalTitle) with searchable text")
+                        : String(localized: "^[\(count) image](inflect: true) combined into \(finalTitle)"),
+                    documents: [doc]
                 )
             } catch {
                 try? FileManager.default.removeItem(at: output)

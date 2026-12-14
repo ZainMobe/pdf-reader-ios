@@ -182,9 +182,9 @@ struct CompressView: View {
                     .savedPercent: pct,
                     .sizeBucket: AppAnalytics.sizeBucket(bytes: originalSize),
                 ])
-                var summary = "\(pct)% smaller: \(from) to \(to)"
+                var summary = String(localized: "\(pct)% smaller: \(from) to \(to)")
                 if result.used != chosen {
-                    summary += ". \(result.used.displayName) was used because \(chosen.displayName) would not have made this file smaller."
+                    summary += ". " + String(localized: "\(result.used.displayName) was used because \(chosen.displayName) would not have made this file smaller.")
                 }
                 success = ToolSuccessResult(
                     title: "PDF Compressed",

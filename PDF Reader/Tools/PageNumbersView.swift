@@ -133,7 +133,7 @@ struct PageNumbersView: View {
                 AppAnalytics.toolCompleted(.pageNumbers, startedAt: started, pageCount: numbered.pageCount)
                 success = ToolSuccessResult(
                     title: "Page Numbers Added",
-                    summary: "Numbered all \(numbered.pageCount) \(numbered.pageCount == 1 ? "page" : "pages")",
+                    summary: String(localized: "Numbered ^[\(numbered.pageCount) page](inflect: true)"),
                     documents: [numbered]
                 )
             } catch {

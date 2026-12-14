@@ -85,6 +85,7 @@ struct PDFToWordView: View {
                 if let outputDirectory { try? FileManager.default.removeItem(at: outputDirectory) }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolPDFToWord)
     }
 
@@ -141,6 +142,8 @@ struct PDFToWordView: View {
             do {
                 let output: (file: URL, dir: URL, excerpt: String?) = try await Task.detached(priority: .userInitiated) {
                     guard let pdf = PDFDocument.opened(at: url) else { throw PDFOperations.OpError.noSourceDocument }
+                    if pdf.isLocked { throw PDFExport.ExportError.locked }
+                    try PDFProtection(document: pdf, url: url).require(.copyText)
                     let dir = FileManager.default.temporaryDirectory.appending(path: "PDFToWord-\(UUID().uuidString)", directoryHint: .isDirectory)
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     let file = dir.appending(path: "\(baseName).\(ext)")
@@ -160,6 +163,7 @@ struct PDFToWordView: View {
 
                 if let old = outputDirectory { try? FileManager.default.removeItem(at: old) }
                 outputDirectory = output.dir
+                EntitlementStore.shared.recordUse(.tool)
                 let size = ByteCountFormatter.string(
                     fromByteCount: (try? FileManager.default.attributesOfItem(atPath: output.file.path)[.size] as? Int64) ?? 0,
                     countStyle: .file

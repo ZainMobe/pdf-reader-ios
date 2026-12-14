@@ -110,18 +110,18 @@ final class ReaderController {
             router.pageToOpen = nil
             initialPageIndex = nil
             DispatchQueue.main.async { [weak self] in
-                self?.goToPage(page)
+                _ = self?.goToPage(page)
             }
         } else if let page = initialPageIndex, isReadable {
             initialPageIndex = nil
             if page > 0 {
                 DispatchQueue.main.async { [weak self] in
-                    self?.goToPage(page)
+                    _ = self?.goToPage(page)
                 }
             }
         } else if isNewView, isSameDocument, isReadable, let page = lastKnownPageIndex, page > 0 {
             DispatchQueue.main.async { [weak self] in
-                self?.goToPage(page)
+                _ = self?.goToPage(page)
             }
         }
 
@@ -902,8 +902,9 @@ final class ReaderController {
 
     private func retryLeaveSave(document: PDFDocument, url: URL) {
         let protection = self.protection
+        let coordinator = NSFileCoordinator(filePresenter: nil)
         let outcome = saveQueue.sync {
-            Self.write(document, to: url, protection: protection, presenter: nil)
+            Self.write(document, to: url, protection: protection, coordinator: coordinator)
         }
         switch outcome {
         case .saved:
@@ -945,18 +946,19 @@ final class ReaderController {
         saveSequence += 1
         let sequence = saveSequence
         let protection = self.protection
-        let presenter = self.presenter
+        let coordinator = NSFileCoordinator(filePresenter: presenter)
 
         if synchronously {
             let outcome = saveQueue.sync {
-                Self.write(document, to: url, protection: protection, presenter: presenter)
+                Self.write(document, to: url, protection: protection, coordinator: coordinator)
             }
             return finishSave(outcome, sequence: sequence, url: url)
         }
         saveQueue.async { [weak self] in
-            let outcome = Self.write(document, to: url, protection: protection, presenter: presenter)
+            let owner = self
+            let outcome = Self.write(document, to: url, protection: protection, coordinator: coordinator)
             Task { @MainActor in
-                self?.finishSave(outcome, sequence: sequence, url: url)
+                owner?.finishSave(outcome, sequence: sequence, url: url)
             }
         }
         return true
@@ -971,10 +973,9 @@ final class ReaderController {
         _ document: PDFDocument,
         to url: URL,
         protection: PDFProtection,
-        presenter: PDFFilePresenter?
+        coordinator: NSFileCoordinator
     ) -> ReaderSaveOutcome {
         let options = protection.writeOptions
-        let coordinator = NSFileCoordinator(filePresenter: presenter)
         var coordinationError: NSError?
         var didWrite = false
         coordinator.coordinate(

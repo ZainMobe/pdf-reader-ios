@@ -176,7 +176,7 @@ struct MergePDFsView: View {
                 try? modelContext.save()
                 EntitlementStore.shared.recordUse(.tool)
                 AppAnalytics.toolCompleted(.merge, startedAt: started, pageCount: merged.pageCount, fileCount: sourceCount)
-                var summary = "Combined \(sourceCount) documents into 1, \(merged.pageCount) pages total"
+                var summary = String(localized: "Combined \(sourceCount) documents into 1, ^[\(merged.pageCount) page](inflect: true) total")
                 if let protectedTitle = outcome.protectionSourceTitle {
                     summary += " " + String(localized: "The merged PDF uses the password and permissions of \u{201C}\(protectedTitle)\u{201D}.")
                 }

@@ -245,7 +245,8 @@ struct PageEditorView: View {
     }
 
     private func saveAndDismiss() {
-        guard let editor, !editor.isSaving else { dismiss(); return }
+        guard let editor else { dismiss(); return }
+        guard !editor.isSaving else { return }
         guard editor.hasChanges else { dismiss(); return }
         Task { await save(editor) }
     }

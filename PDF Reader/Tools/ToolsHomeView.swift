@@ -14,6 +14,7 @@ struct ToolsHomeView: View {
     @State private var showingScanner = false
     @State private var showingPaywall = false
     @State private var isProcessingScan = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var scanError: String?
 
     private let entitlements = EntitlementStore.shared
@@ -170,14 +171,8 @@ struct ToolsHomeView: View {
             }
             .overlay(alignment: .bottom) {
                 if isProcessingScan {
-                    HStack(spacing: DesignSystem.Spacing.s) {
-                        ProgressView()
-                        Text("Running OCR…").font(.footnote)
-                    }
-                    .padding(.horizontal, DesignSystem.Spacing.l)
-                    .padding(.vertical, DesignSystem.Spacing.m)
-                    .compatGlass(.capsule)
-                    .padding(.bottom, DesignSystem.Spacing.xl)
+                    ScanProgressPill(title: "Running OCR…") { scanTask?.cancel() }
+                        .padding(.bottom, DesignSystem.Spacing.xl)
                 }
             }
             .sheet(item: $activeSheet) { sheet in
@@ -199,7 +194,7 @@ struct ToolsHomeView: View {
                 }
             }
             .fullScreenCover(isPresented: $showingScanner) {
-                ScannerLauncher(onCompletion: handleScan)
+                ScannerLauncher(onPages: handleScan)
             }
             .sheet(isPresented: $showingPaywall) {
                 PaywallView(source: .toolsTab)
@@ -254,23 +249,28 @@ struct ToolsHomeView: View {
         }
     }
 
-    private func handleScan(_ result: Result<[UIImage], any Error>) {
+    private func handleScan(_ result: Result<ScannedPages, any Error>) {
         switch result {
-        case .success(let images) where !images.isEmpty:
-            Task {
+        case .success(let pages) where !pages.isEmpty:
+            scanTask = Task {
                 isProcessingScan = true
-                defer { isProcessingScan = false }
+                defer {
+                    isProcessingScan = false
+                    scanTask = nil
+                }
                 let started = Date()
                 do {
-                    try await ScanToPDF.createDocument(from: images, in: modelContext)
-                    ScanAnalytics.completed(pages: images.count, source: .toolsTab, startedAt: started, context: modelContext)
+                    try await ScanToPDF.createDocument(from: pages, in: modelContext)
+                    ScanAnalytics.completed(pages: pages.count, source: .toolsTab, startedAt: started, context: modelContext)
+                } catch is CancellationError {
+                    AppAnalytics.log(.scanFailed, [.errorType: "cancelled"])
                 } catch {
                     ScanAnalytics.failed(error, source: .toolsTab)
                     scanError = error.localizedDescription
                 }
             }
-        case .success:
-            break
+        case .success(let pages):
+            pages.discard()
         case .failure(let err):
             ScanAnalytics.failed(err, source: .toolsTab)
             scanError = err.localizedDescription

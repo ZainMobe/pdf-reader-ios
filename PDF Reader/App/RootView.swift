@@ -24,6 +24,7 @@ struct RootView: View {
     @State private var showingNewBlank = false
     @State private var importError: String?
     @State private var isProcessingScan = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var showingAskLibrary = false
     @State private var askLibraryQuery = ""
     @State private var showingPaywall = false
@@ -110,21 +111,16 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $showingScanner) {
-            ScannerLauncher(onCompletion: handleScan)
+            ScannerLauncher(onPages: handleScan)
         }
         .sheet(isPresented: $showingNewBlank) {
             NewBlankPDFView()
         }
         .overlay(alignment: .bottom) {
-            if isProcessingScan || incomingRouter.inFlightCount > 0 {
-                HStack(spacing: DesignSystem.Spacing.s) {
-                    ProgressView()
-                    Text(isProcessingScan ? "Running OCR…" : "Adding to Library…")
-                        .font(.footnote)
-                }
-                .padding(.horizontal, DesignSystem.Spacing.l)
-                .padding(.vertical, DesignSystem.Spacing.m)
-                .compatGlass(.capsule)
+            if isProcessingScan {
+                ScanProgressPill(title: "Running OCR…") { scanTask?.cancel() }
+            } else if incomingRouter.inFlightCount > 0 {
+                ScanProgressPill(title: "Adding to Library…")
             }
         }
         .alert(
@@ -208,25 +204,30 @@ struct RootView: View {
         }
     }
 
-    private func handleScan(_ result: Result<[UIImage], any Error>) {
+    private func handleScan(_ result: Result<ScannedPages, any Error>) {
         switch result {
-        case .success(let images) where !images.isEmpty:
-            Task {
+        case .success(let pages) where !pages.isEmpty:
+            scanTask = Task {
                 isProcessingScan = true
-                defer { isProcessingScan = false }
+                defer {
+                    isProcessingScan = false
+                    scanTask = nil
+                }
                 let started = Date()
                 do {
-                    try await ScanToPDF.createDocument(from: images, in: modelContext)
-                    ScanAnalytics.completed(pages: images.count, source: .addTab, startedAt: started, context: modelContext)
+                    try await ScanToPDF.createDocument(from: pages, in: modelContext)
+                    ScanAnalytics.completed(pages: pages.count, source: .addTab, startedAt: started, context: modelContext)
                     Haptics.success()
                     ReviewPrompt.requestIfNeeded(using: requestReview)
+                } catch is CancellationError {
+                    AppAnalytics.log(.scanFailed, [.errorType: "cancelled"])
                 } catch {
                     ScanAnalytics.failed(error, source: .addTab)
                     importError = error.localizedDescription
                 }
             }
-        case .success:
-            break
+        case .success(let pages):
+            pages.discard()
         case .failure(let err):
             ScanAnalytics.failed(err, source: .addTab)
             importError = err.localizedDescription

@@ -203,7 +203,7 @@ struct PDFToImagesView: View {
             }
             let indices: [Int]
             do {
-                indices = exportAll ? Array(0..<pdf.pageCount) : try PageRange.parse(range, pageCount: pdf.pageCount)
+                indices = try exportAll ? Array(0..<pdf.pageCount) : PageRange.parse(range, pageCount: pdf.pageCount)
             } catch {
                 self.error = error.localizedDescription
                 return
@@ -256,7 +256,7 @@ struct PDFToImagesView: View {
             if lowestDPI < dpi - 0.5 {
                 summary += " " + String(localized: "at up to \(Int(dpi)) DPI (large pages reduced, lowest \(Int(lowestDPI.rounded())) DPI)")
             } else {
-                summary += " at \(Int(dpi)) DPI"
+                summary += " " + String(localized: "at \(Int(dpi)) DPI")
             }
             if written.count < total {
                 summary += " (\(total - written.count) \(total - written.count == 1 ? "page" : "pages") couldn't be rendered)"
@@ -285,7 +285,7 @@ struct PDFToImagesView: View {
                     for file in images {
                         guard let data = try? Data(contentsOf: file) else { return false }
                         total += Int64(data.count)
-                        guard total < 2_000_000_000 else { return false }
+                        guard total < 500_000_000 else { return false }
                         writer.add(file.lastPathComponent, data: data)
                     }
                     return (try? writer.finish().write(to: archive, options: [.atomic])) != nil

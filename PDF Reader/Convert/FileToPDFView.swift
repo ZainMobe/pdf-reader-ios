@@ -304,7 +304,7 @@ struct FileToPDFView: View {
                 let doc = try DocumentStorage.adoptGeneratedPDF(at: temp, title: finalTitle, into: modelContext)
                 try? modelContext.save()
                 EntitlementStore.shared.recordUse(.tool)
-                var summary = "\(output.pageCount) \(output.pageCount == 1 ? "page" : "pages")"
+                var summary = String(localized: "^[\(output.pageCount) page](inflect: true)")
                 if let note = output.note { summary += ". " + note }
                 AppAnalytics.toolCompleted(.fileToPDF, startedAt: started, pageCount: output.pageCount, [.kind: sourceKind])
                 success = ToolSuccessResult(title: "PDF Created", summary: summary, documents: [doc])

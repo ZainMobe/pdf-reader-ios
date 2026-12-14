@@ -25,6 +25,7 @@ struct LibraryHomeView: View {
     @State private var showingFolderManager = false
     @State private var importError: String?
     @State private var isProcessingScan = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var searchText = ""
     @State private var activeFilter: SmartFilter = .all
     @State private var selectedFolder: Folder?
@@ -143,6 +144,9 @@ struct LibraryHomeView: View {
                     selectedFolder = nil
                 }
             }
+            .onChange(of: syncMonitor.conflictCopies, initial: true) { _, copies in
+                importConflictCopies(copies)
+            }
             .confirmationDialog(
                 "Delete \u{201C}\(deletingDoc?.title ?? "")\u{201D}?",
                 isPresented: Binding(
@@ -201,7 +205,7 @@ struct LibraryHomeView: View {
                 onCompletion: handleImport
             )
             .fullScreenCover(isPresented: $showingScanner) {
-                ScannerLauncher(onCompletion: handleScan)
+                ScannerLauncher(onPages: handleScan)
             }
             .sheet(isPresented: $showingFolderManager) {
                 FolderManagerView()
@@ -225,14 +229,7 @@ struct LibraryHomeView: View {
                         .compatGlass(.capsule)
                     }
                     if isProcessingScan {
-                        HStack(spacing: DesignSystem.Spacing.s) {
-                            ProgressView()
-                            Text("Running OCR…")
-                                .font(.footnote)
-                        }
-                        .padding(.horizontal, DesignSystem.Spacing.l)
-                        .padding(.vertical, DesignSystem.Spacing.m)
-                        .compatGlass(.capsule)
+                        ScanProgressPill(title: "Running OCR…") { scanTask?.cancel() }
                     }
                 }
                 .padding(.bottom, DesignSystem.Spacing.xl)
@@ -788,29 +785,51 @@ struct LibraryHomeView: View {
         }
     }
 
-    private func handleScan(_ result: Result<[UIImage], any Error>) {
+    private func importConflictCopies(_ copies: [ICloudConflictCopy]) {
+        guard isStorageReady else { return }
+        for copy in copies {
+            let knownIDs = Set(documents.map(\.id))
+            let original = documents.first { $0.id == copy.documentID }
+            if let imported = try? DocumentStorage.importPDF(from: copy.fileURL, into: modelContext),
+               !knownIDs.contains(imported.id) {
+                let date = copy.modifiedAt.formatted(date: .abbreviated, time: .shortened)
+                let baseTitle = original?.title ?? imported.title
+                imported.title = String(localized: "\(baseTitle) (conflict \(date))")
+                imported.folder = original?.folder
+                try? modelContext.save()
+            }
+            syncMonitor.markConflictCopyHandled(copy)
+        }
+    }
+
+    private func handleScan(_ result: Result<ScannedPages, any Error>) {
         switch result {
-        case .success(let images) where !images.isEmpty:
+        case .success(let pages) where !pages.isEmpty:
             let targetFolder = selectedFolder
             let source = scanSource
-            Task {
+            scanTask = Task {
                 isProcessingScan = true
-                defer { isProcessingScan = false }
+                defer {
+                    isProcessingScan = false
+                    scanTask = nil
+                }
                 let started = Date()
                 do {
-                    let scanned = try await ScanToPDF.createDocument(from: images, in: modelContext)
+                    let scanned = try await ScanToPDF.createDocument(from: pages, in: modelContext)
                     if let folder = targetFolder {
                         scanned.folder = folder
                     }
-                    ScanAnalytics.completed(pages: images.count, source: source, startedAt: started, context: modelContext)
+                    ScanAnalytics.completed(pages: pages.count, source: source, startedAt: started, context: modelContext)
                     ReviewPrompt.requestIfNeeded(using: requestReview)
+                } catch is CancellationError {
+                    AppAnalytics.log(.scanFailed, [.errorType: "cancelled"])
                 } catch {
                     ScanAnalytics.failed(error, source: source)
                     importError = error.localizedDescription
                 }
             }
-        case .success:
-            break
+        case .success(let pages):
+            pages.discard()
         case .failure(let error):
             ScanAnalytics.failed(error, source: scanSource)
             importError = error.localizedDescription

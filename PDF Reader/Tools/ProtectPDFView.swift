@@ -235,8 +235,8 @@ struct ProtectPDFView: View {
                 success = ToolSuccessResult(
                     title: "PDF Protected",
                     summary: replaceOriginal
-                        ? "\(result.title) now requires a password to open."
-                        : "A protected copy was added to your Library.",
+                        ? String(localized: "\(result.title) now requires a password to open.")
+                        : String(localized: "A protected copy was added to your Library."),
                     documents: [result]
                 )
             } catch {

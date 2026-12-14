@@ -218,7 +218,7 @@ struct RemovePasswordView: View {
                 AppAnalytics.toolCompleted(.removePassword, startedAt: started, pageCount: unlocked.pageCount)
                 success = ToolSuccessResult(
                     title: "Password Removed",
-                    summary: "\(unlocked.title) opens without a password. The original is unchanged.",
+                    summary: String(localized: "\(unlocked.title) opens without a password. The original is unchanged."),
                     documents: [unlocked]
                 )
             } catch {

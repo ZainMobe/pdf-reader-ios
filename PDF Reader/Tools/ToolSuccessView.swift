@@ -174,8 +174,7 @@ struct ToolSuccessView: View {
 /// Payload used by `ToolSuccessView` to render its title, summary,
 /// and per-document cards.
 struct ToolSuccessResult {
-    let title: String
+    let title: LocalizedStringResource
     let summary: String
     let documents: [Document]
-    var meteredFeature: ProFeature? = .tool
 }

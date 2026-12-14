@@ -11,8 +11,6 @@ struct ExportResult {
     var files: [URL]
     /// Optional plain-text excerpt shown under the preview (text exports).
     var textExcerpt: String?
-    /// Free-tier allowance this result consumes; `nil` for free tools.
-    var meteredFeature: ProFeature? = .tool
 
     var totalBytes: Int64 {
         files.reduce(0) { total, url in
@@ -100,9 +98,6 @@ struct ExportResultView: View {
         .task(id: result.files.first) { await loadThumbnail() }
         .onAppear {
             Haptics.success()
-            if let feature = result.meteredFeature {
-                EntitlementStore.shared.recordUse(feature)
-            }
             withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
                 checkmarkScale = 1.0
                 checkmarkOpacity = 1.0
@@ -290,6 +285,7 @@ struct ExportResultView: View {
         case "txt": "doc.plaintext"
         case "jpg", "jpeg", "png", "heic": "photo"
         case "pdf": "doc.fill"
+        case "zip": "doc.zipper"
         default: "doc"
         }
     }

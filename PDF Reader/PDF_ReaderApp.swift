@@ -108,7 +108,11 @@ struct PDFAIApp: App {
         #else
         Purchases.logLevel = .warn
         #endif
-        Purchases.configure(withAPIKey: apiKey)
+        Purchases.configure(
+            with: Configuration.Builder(withAPIKey: apiKey)
+                .with(entitlementVerificationMode: .informational)
+                .build()
+        )
     }
 }
 

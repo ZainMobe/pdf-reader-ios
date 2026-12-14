@@ -110,6 +110,7 @@ nonisolated enum OfficeTextExtractor {
         private var rows: [RowState] = []
         private var inText = false
         private var runDepth = 0
+        private var tabStopDepth = 0
         private var depth = 0
         private var alternateChoiceSeen: [Bool] = []
         private var skipUntilDepth: Int?
@@ -132,8 +133,10 @@ nonisolated enum OfficeTextExtractor {
                 runDepth += 1
             case "w:t":
                 inText = true
+            case "w:tabs":
+                tabStopDepth += 1
             case "w:tab":
-                if runDepth > 0 { append("\t") }
+                if runDepth > 0, tabStopDepth == 0 { append("\t") }
             case "w:br", "w:cr":
                 if runDepth > 0 { append(stack.last?.inCell == true ? " " : "\n") }
             case "w:tr":
@@ -168,6 +171,8 @@ nonisolated enum OfficeTextExtractor {
                 if let last = alternateChoiceSeen.indices.last { alternateChoiceSeen[last] = true }
             case "w:r":
                 runDepth = max(0, runDepth - 1)
+            case "w:tabs":
+                tabStopDepth = max(0, tabStopDepth - 1)
             case "w:t":
                 inText = false
             case "w:p":
