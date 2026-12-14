@@ -15,6 +15,7 @@ struct PDFToImagesView: View {
     @State private var allPages = true
     @State private var rangeText = ""
     @State private var destination: Destination = .photos
+    @State private var saveAsZip = false
 
     @State private var isWorking = false
     @State private var progress: Double = 0
@@ -25,6 +26,7 @@ struct PDFToImagesView: View {
     /// Temp directory holding the rendered images; removed when replaced
     /// or when the sheet closes (Share, Files and Photos all copy).
     @State private var outputDirectory: URL?
+    @State private var imageFiles: [URL] = []
     @State private var photosMessage: String?
 
     enum Destination: String, CaseIterable, Identifiable {
@@ -44,7 +46,7 @@ struct PDFToImagesView: View {
                         onDone: { dismiss() },
                         onExportAnother: { self.result = nil },
                         secondaryAction: .init(title: "Save to Photos", systemImage: "photo.on.rectangle") {
-                            saveToPhotos(result.files)
+                            saveToPhotos(imageFiles)
                         }
                     )
                 } else {
@@ -98,6 +100,7 @@ struct PDFToImagesView: View {
                 if let outputDirectory { try? FileManager.default.removeItem(at: outputDirectory) }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolPDFToImages)
     }
 
@@ -141,6 +144,9 @@ struct PDFToImagesView: View {
                         ForEach(Destination.allCases) { d in Text(d.title).tag(d) }
                     }
                     .pickerStyle(.segmented)
+                    if destination == .share {
+                        Toggle("Save as ZIP", isOn: $saveAsZip)
+                    }
                     Text(destination == .photos
                          ? "Images are added to your photo library in page order. You can still share or save them to Files afterwards."
                          : "Preview the images, then choose Share, Save to Files or Save to Photos.")
@@ -165,16 +171,18 @@ struct PDFToImagesView: View {
     private func export() {
         guard let doc = selectedDoc else { return }
         let url = doc.fileURL
-        let indices: [Int]
-        do {
-            indices = try allPages
-                ? Array(0..<max(doc.pageCount, 0))
-                : PageRange.parse(rangeText, pageCount: doc.pageCount)
-        } catch {
-            self.error = error.localizedDescription
-            return
+        let exportAll = allPages
+        let range = rangeText
+        if !exportAll, doc.pageCount > 0 {
+            do {
+                _ = try PageRange.parse(range, pageCount: doc.pageCount)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
         }
         let fmt = format, dpi = resolution.dpi, dest = destination
+        let zipped = dest == .share && saveAsZip
         let baseName = DocumentStorage.sanitizedTitle(doc.title)
         isWorking = true
         progress = 0
@@ -189,6 +197,17 @@ struct PDFToImagesView: View {
                 return
             }
             if pdf.isLocked { error = PDFExport.ExportError.locked.localizedDescription; return }
+            guard PDFProtection(document: pdf, url: url).allows(.copyText) else {
+                error = PDFProtection.Denied.notPermitted(.copyText).localizedDescription
+                return
+            }
+            let indices: [Int]
+            do {
+                indices = exportAll ? Array(0..<pdf.pageCount) : try PageRange.parse(range, pageCount: pdf.pageCount)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
             let total = indices.count
             guard total > 0 else { error = PDFExport.ExportError.noPages.localizedDescription; return }
 
@@ -203,6 +222,7 @@ struct PDFToImagesView: View {
             let dir = FileManager.default.temporaryDirectory.appending(path: "PDFToImages-\(UUID().uuidString)", directoryHint: .isDirectory)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             var written: [URL] = []
+            var lowestDPI = dpi
             let digits = String(pdf.pageCount).count
 
             for (n, index) in indices.enumerated() {
@@ -213,6 +233,7 @@ struct PDFToImagesView: View {
                     PDFExport.imageData(for: page, format: fmt, dpi: dpi)
                 }.value
                 guard let data else { continue }
+                lowestDPI = min(lowestDPI, PDFExport.effectiveDPI(for: page, dpi: dpi))
                 let number = String(format: "%0\(digits)d", index + 1)
                 let file = dir.appending(path: "\(baseName) - \(number).\(fmt.fileExtension)")
                 do { try data.write(to: file, options: [.atomic]) } catch { continue }
@@ -231,7 +252,12 @@ struct PDFToImagesView: View {
 
             let count = written.count
             let noun = count == 1 ? "image" : "images"
-            var summary = "\(count) \(fmt.title) \(noun) from \u{201C}\(doc.title)\u{201D} at \(Int(dpi)) DPI"
+            var summary = "\(count) \(fmt.title) \(noun) from \u{201C}\(doc.title)\u{201D}"
+            if lowestDPI < dpi - 0.5 {
+                summary += " " + String(localized: "at up to \(Int(dpi)) DPI (large pages reduced, lowest \(Int(lowestDPI.rounded())) DPI)")
+            } else {
+                summary += " at \(Int(dpi)) DPI"
+            }
             if written.count < total {
                 summary += " (\(total - written.count) \(total - written.count == 1 ? "page" : "pages") couldn't be rendered)"
             }
@@ -248,14 +274,38 @@ struct PDFToImagesView: View {
                 }
             }
 
-            // The result view records the free-tier use on appear.
+            var files = written
+            if zipped {
+                progressText = "Creating ZIP…"
+                let images = written
+                let archive = dir.appending(path: "\(baseName).zip")
+                let zipWritten = await Task.detached(priority: .userInitiated) { () -> Bool in
+                    let writer = ZipArchive.Writer()
+                    var total: Int64 = 0
+                    for file in images {
+                        guard let data = try? Data(contentsOf: file) else { return false }
+                        total += Int64(data.count)
+                        guard total < 2_000_000_000 else { return false }
+                        writer.add(file.lastPathComponent, data: data)
+                    }
+                    return (try? writer.finish().write(to: archive, options: [.atomic])) != nil
+                }.value
+                if zipWritten {
+                    files = [archive]
+                } else {
+                    summary += ". " + String(localized: "The images couldn't be combined into a ZIP file, so they're shown separately.")
+                }
+            }
+
+            imageFiles = written
+            EntitlementStore.shared.recordUse(.tool)
             AppAnalytics.toolCompleted(.pdfToImages, startedAt: started, pageCount: count, [
                 .format: fmt.fileExtension,
                 .option: "\(Int(dpi))dpi",
                 .destination: dest == .photos ? "photos" : "files",
                 .failedCount: total - written.count,
             ])
-            result = ExportResult(title: "Images Ready", summary: summary, files: written)
+            result = ExportResult(title: "Images Ready", summary: summary, files: files)
         }
     }
 
