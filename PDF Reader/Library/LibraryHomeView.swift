@@ -17,6 +17,8 @@ struct LibraryHomeView: View {
 
     @AppStorage("settings.libraryViewMode")
     private var libraryViewModeRaw: String = LibraryViewMode.grid.rawValue
+    @AppStorage("settings.librarySort")
+    private var librarySortRaw: String = LibrarySort.dateAdded.rawValue
 
     @State private var showingImporter = false
     @State private var showingScanner = false
@@ -40,6 +42,8 @@ struct LibraryHomeView: View {
     @State private var deletingDoc: Document?
     @State private var paywallSource: AnalyticsSource = .library
     @State private var scanSource: AnalyticsSource = .library
+    @State private var isStorageReady = DocumentStorage.isStorageReady
+    @State private var lockedTexts: [UUID: String] = [:]
 
     private let entitlements = EntitlementStore.shared
     private let incomingRouter = IncomingFileRouter.shared
@@ -71,11 +75,8 @@ struct LibraryHomeView: View {
                 contentArea
             }
             // iPad / Mac: drop PDFs and images from Files, Photos, Mail.
-            .dropDestination(for: URL.self) { urls, _ in
-                incomingRouter.handle(urls: urls, stageSynchronously: true, folder: selectedFolder, source: .dragDrop)
-                return true
-            } isTargeted: { targeted in
-                withAnimation(.snappy) { isDropTargeted = targeted }
+            .onDrop(of: [.pdf, .image, .fileURL], isTargeted: $isDropTargeted) { providers in
+                incomingRouter.handle(providers: providers, folder: selectedFolder)
             }
             .overlay {
                 if isDropTargeted {
@@ -93,6 +94,7 @@ struct LibraryHomeView: View {
                         .transition(.opacity)
                 }
             }
+            .animation(.snappy, value: isDropTargeted)
             // Files arriving from Open-in / Share Extension / drop ask to be shown.
             .onChange(of: incomingRouter.documentToOpen) { _, newValue in
                 guard newValue != nil else { return }
@@ -118,10 +120,16 @@ struct LibraryHomeView: View {
             .trackScreen(.library)
             .task {
                 await DocumentStorage.bootstrapStorage()
+                isStorageReady = true
+                openIncomingDocumentIfNeeded()
                 syncMonitor.start()
+                WidgetPublisher.schedule(from: documents)
                 await ThumbnailBackfill.runIfNeeded(in: modelContext)
                 await SearchableTextBackfill.runIfNeeded(in: modelContext)
-                WidgetPublisher.schedule(from: documents)
+            }
+            .task(id: searchText.isEmpty) {
+                guard !searchText.isEmpty else { return }
+                await loadLockedTexts()
             }
             // Republish when anything the widget shows changes (open order,
             // titles, thumbnails), not only when a document is added/removed.
@@ -161,6 +169,9 @@ struct LibraryHomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     folderMenu
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    sortMenu
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -378,12 +389,32 @@ struct LibraryHomeView: View {
         if !trimmed.isEmpty {
             result = result.filter { doc in
                 doc.title.localizedCaseInsensitiveContains(trimmed)
-                    || (doc.ocrText?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                    || ((doc.ocrText ?? lockedTexts[doc.id])?.localizedCaseInsensitiveContains(trimmed) ?? false)
                     || (doc.tags ?? []).contains { $0.name.localizedCaseInsensitiveContains(trimmed) }
             }
         }
 
-        return result
+        return sort.sorted(result)
+    }
+
+    private var sort: LibrarySort {
+        LibrarySort(rawValue: librarySortRaw) ?? .dateAdded
+    }
+
+    private func loadLockedTexts() async {
+        let candidates = documents.filter { $0.ocrText == nil }.map { (id: $0.id, url: $0.fileURL) }
+        guard !candidates.isEmpty else { return }
+        let loaded = await Task.detached(priority: .userInitiated) { () -> [UUID: String] in
+            var result: [UUID: String] = [:]
+            for candidate in candidates {
+                if let text = LockedTextStore.text(for: candidate.url) {
+                    result[candidate.id] = text
+                }
+            }
+            return result
+        }.value
+        guard !Task.isCancelled else { return }
+        lockedTexts = loaded
     }
 
     // MARK: - Toolbar
@@ -405,7 +436,7 @@ struct LibraryHomeView: View {
                     } label: {
                         HStack {
                             Image(systemName: "folder")
-                            Text(folder.name)
+                            Text(folder.breadcrumb)
                             Spacer()
                             Text("\((folder.documents ?? []).count)")
                                 .foregroundStyle(.secondary)
@@ -418,7 +449,7 @@ struct LibraryHomeView: View {
                 AppAnalytics.libraryAction(.folders, [.option: "manage"])
                 showingFolderManager = true
             } label: {
-                Label("Manage Folders…", systemImage: "folder.badge.gearshape")
+                Label("Manage Folders & Tags…", systemImage: "folder.badge.gearshape")
             }
         } label: {
             if let selectedFolder {
@@ -426,6 +457,19 @@ struct LibraryHomeView: View {
             } else {
                 Label("All Documents", systemImage: "tray.full")
             }
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $librarySortRaw) {
+                ForEach(LibrarySort.allCases) { option in
+                    Label(option.title, systemImage: option.systemImage)
+                        .tag(option.rawValue)
+                }
+            }
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
         }
     }
 
@@ -495,7 +539,7 @@ struct LibraryHomeView: View {
                     Text("No titles or contents match. Ask AI to search inside every document instead.")
                 } actions: {
                     Button {
-                        if entitlements.unlock(.aiAction) {
+                        if entitlements.canUse(.aiAction) {
                             showingAskLibrary = true
                         } else {
                             paywallSource = .search
@@ -634,7 +678,7 @@ struct LibraryHomeView: View {
                     AppAnalytics.libraryAction(.moveToFolder, [.option: "folder"])
                 } label: {
                     HStack {
-                        Text(folder.name)
+                        Text(folder.breadcrumb)
                         if doc.folder?.id == folder.id { Image(systemName: "checkmark") }
                     }
                 }
@@ -682,6 +726,11 @@ struct LibraryHomeView: View {
         } label: {
             Label("Rename", systemImage: "pencil")
         }
+        Button {
+            duplicate(doc)
+        } label: {
+            Label("Duplicate", systemImage: "plus.square.on.square")
+        }
         ShareLink(item: doc.shareItem, preview: doc.sharePreview) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
@@ -709,10 +758,20 @@ struct LibraryHomeView: View {
         AppAnalytics.libraryAction(.tags, [.option: "toggle"])
     }
 
+    private func duplicate(_ doc: Document) {
+        Task {
+            do {
+                try await DocumentStorage.duplicate(doc, in: modelContext)
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
     /// Pushes the document the router asked us to show, popping anything
     /// already on the stack so the user lands directly on it.
     private func openIncomingDocumentIfNeeded() {
-        guard let doc = incomingRouter.takeDocumentToOpen(in: modelContext) else { return }
+        guard isStorageReady, let doc = incomingRouter.takeDocumentToOpen(in: modelContext) else { return }
         if !path.isEmpty { path.removeLast(path.count) }
         path.append(doc)
     }
@@ -762,6 +821,42 @@ struct LibraryHomeView: View {
 // MARK: - Library view mode
 
 enum LibraryViewMode: String { case grid, list }
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case dateAdded, name, lastOpened, size
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .dateAdded: "Date Added"
+        case .name: "Name"
+        case .lastOpened: "Last Opened"
+        case .size: "Size"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .dateAdded: "calendar"
+        case .name: "textformat"
+        case .lastOpened: "clock"
+        case .size: "internaldrive"
+        }
+    }
+
+    func sorted(_ documents: [Document]) -> [Document] {
+        switch self {
+        case .dateAdded:
+            documents.sorted { $0.addedAt > $1.addedAt }
+        case .name:
+            documents.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .lastOpened:
+            documents.sorted { ($0.lastOpenedAt ?? .distantPast) > ($1.lastOpenedAt ?? .distantPast) }
+        case .size:
+            documents.sorted { $0.fileSize > $1.fileSize }
+        }
+    }
+}
 
 // MARK: - SmartFilter
 

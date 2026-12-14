@@ -56,6 +56,7 @@ enum AnalyticsEvent: String {
     case purchaseStarted = "purchase_started"
     case purchaseCompleted = "purchase_completed"
     case purchaseCancelled = "purchase_cancelled"
+    case purchasePending = "purchase_pending"
     case purchaseFailed = "purchase_failed"
     case restoreCompleted = "restore_completed"
     case freeLimitReached = "free_limit_reached"

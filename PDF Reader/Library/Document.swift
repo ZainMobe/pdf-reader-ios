@@ -30,7 +30,7 @@ final class Document {
 
     @Transient
     var fileURL: URL {
-        DocumentStorage.pdfStorageDirectory.appending(path: filename)
+        DocumentStorage.fileURL(for: filename)
     }
 
     init(

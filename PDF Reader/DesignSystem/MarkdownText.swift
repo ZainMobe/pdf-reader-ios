@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// Renders the light Markdown that AI answers come back in: headings,
-/// bullet and numbered lists, and inline bold, italic and code.
+/// bullet and numbered lists, code blocks, simple tables, and inline bold,
+/// italic and code. Links are shown as text with their address and are not
+/// tappable.
 ///
 /// SwiftUI's `Text(String)` shows Markdown source as-is, so summaries and
 /// answers used to appear with their asterisks and pound signs visible
@@ -30,6 +32,33 @@ struct MarkdownText: View {
                     }
                 case .paragraph(let content):
                     Text(Self.inline(content))
+                case .code(let content):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(content)
+                            .font(.system(.callout, design: .monospaced))
+                            .padding(DesignSystem.Spacing.s)
+                    }
+                    .background(
+                        Color.secondary.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: DesignSystem.Radius.small, style: .continuous)
+                    )
+                case .table(let rows, let hasHeader):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Grid(alignment: .leading, horizontalSpacing: DesignSystem.Spacing.m, verticalSpacing: DesignSystem.Spacing.xs) {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                                GridRow {
+                                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                                        Text(Self.inline(cell))
+                                            .fontWeight(hasHeader && index == 0 ? .semibold : .regular)
+                                    }
+                                }
+                                if hasHeader && index == 0 {
+                                    Divider()
+                                }
+                            }
+                        }
+                        .font(.callout)
+                    }
                 }
             }
         }
@@ -43,22 +72,63 @@ struct MarkdownText: View {
         case bullet(String)
         case numbered(String, String)
         case paragraph(String)
+        case code(String)
+        case table([[String]], hasHeader: Bool)
     }
 
     /// Splits the text into blocks, one per source line (blank lines are
-    /// dropped; consecutive plain lines are joined into one paragraph).
+    /// dropped; consecutive plain lines form one paragraph and keep their
+    /// line breaks).
     private static func blocks(from text: String) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
+        var tableRows: [[String]] = []
+        var tableHasHeader = false
+        var codeLines: [String] = []
+        var inCode = false
 
         func flush() {
             guard !paragraph.isEmpty else { return }
-            blocks.append(.paragraph(paragraph.joined(separator: " ")))
+            blocks.append(.paragraph(paragraph.joined(separator: "\n")))
             paragraph.removeAll()
+        }
+
+        func flushTable() {
+            guard !tableRows.isEmpty else { return }
+            blocks.append(.table(tableRows, hasHeader: tableHasHeader))
+            tableRows.removeAll()
+            tableHasHeader = false
         }
 
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if inCode {
+                    blocks.append(.code(codeLines.joined(separator: "\n")))
+                    codeLines.removeAll()
+                    inCode = false
+                } else {
+                    flush()
+                    flushTable()
+                    inCode = true
+                }
+                continue
+            }
+            if inCode {
+                codeLines.append(rawLine)
+                continue
+            }
+            if line.hasPrefix("|") {
+                flush()
+                let cells = tableCells(line)
+                if isTableSeparator(cells) {
+                    if tableRows.count == 1 { tableHasHeader = true }
+                } else {
+                    tableRows.append(cells)
+                }
+                continue
+            }
+            flushTable()
             if line.isEmpty {
                 flush()
                 continue
@@ -96,21 +166,69 @@ struct MarkdownText: View {
             }
             paragraph.append(line)
         }
+        if inCode, !codeLines.isEmpty {
+            blocks.append(.code(codeLines.joined(separator: "\n")))
+        }
+        flushTable()
         flush()
         return blocks
     }
 
-    /// Inline Markdown (bold, italic, code, links) as an attributed string.
+    private static func tableCells(_ line: String) -> [String] {
+        var body = line[...]
+        if body.hasPrefix("|") { body = body.dropFirst() }
+        if body.hasSuffix("|") { body = body.dropLast() }
+        return body.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func isTableSeparator(_ cells: [String]) -> Bool {
+        !cells.isEmpty && cells.allSatisfy { cell in
+            !cell.isEmpty && cell.allSatisfy { $0 == "-" || $0 == ":" || $0 == " " } && cell.contains("-")
+        }
+    }
+
+    /// Inline Markdown (bold, italic, code) as an attributed string. Links
+    /// lose their tap target; a web link keeps its full address after the
+    /// text so the text can't disguise where it points.
     /// Falls back to the plain text when the source isn't valid Markdown,
     /// which is normal halfway through a streamed reply.
     static func inline(_ source: String) -> AttributedString {
-        if let parsed = try? AttributedString(
+        guard let parsed = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return parsed
+        ) else {
+            return AttributedString(source)
         }
-        return AttributedString(source)
+        var result = AttributedString()
+        var openLink: URL?
+        var openLabel = ""
+
+        func closeLink() {
+            guard let url = openLink else { return }
+            let scheme = url.scheme?.lowercased() ?? ""
+            let address = url.absoluteString
+            if scheme == "http" || scheme == "https",
+               openLabel.trimmingCharacters(in: .whitespaces) != address {
+                result += AttributedString(" (\(address))")
+            }
+            openLink = nil
+            openLabel = ""
+        }
+
+        for run in parsed.runs {
+            let link = run.link
+            if link != openLink { closeLink() }
+            var piece = AttributedString(parsed[run.range])
+            if let link {
+                piece.link = nil
+                openLink = link
+                openLabel += String(piece.characters)
+            }
+            result += piece
+        }
+        closeLink()
+        return result
     }
 
     /// Removes block-level Markdown markers so a text can be shown in a
@@ -121,6 +239,7 @@ struct MarkdownText: View {
             .components(separatedBy: "\n")
             .map { rawLine -> String in
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("```") { return "" }
                 if line.hasPrefix("#") {
                     let level = line.prefix { $0 == "#" }.count
                     let content = line.dropFirst(level).trimmingCharacters(in: .whitespaces)

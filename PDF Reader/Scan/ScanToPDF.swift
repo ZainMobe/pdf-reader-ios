@@ -11,14 +11,14 @@ import UIKit
 /// PDFKit's `findString` and `pdf.string` both pick up the text even though
 /// nothing is rendered visually.
 enum ScanToPDF {
-    enum ScanError: Error, LocalizedError {
+    nonisolated enum ScanError: Error, LocalizedError {
         case writeFailed
         case noPages
 
         var errorDescription: String? {
             switch self {
-            case .writeFailed: "Couldn't save the scanned PDF."
-            case .noPages: "No pages were captured."
+            case .writeFailed: String(localized: "Couldn't save the scanned PDF.")
+            case .noPages: String(localized: "No pages were captured.")
             }
         }
     }
@@ -27,67 +27,105 @@ enum ScanToPDF {
     static func createDocument(
         from images: [UIImage],
         in context: ModelContext,
-        title: String = "Scan"
+        title: String = String(localized: "Scan")
     ) async throws -> Document {
         guard !images.isEmpty else { throw ScanError.noPages }
+        let pages = await ScannedPages.write(images)
+        return try await createDocument(from: pages, in: context, title: title)
+    }
 
-        let ocrByPage = await OCRPipeline.recognizeAllDetailed(images)
+    /// Builds the PDF from page images saved on disk, one page at a time:
+    /// each page is decoded (downsampled), recognised and released before
+    /// the next, and the PDF is streamed to disk. The scanned page files are
+    /// deleted when this returns, including when the task is cancelled.
+    @discardableResult
+    static func createDocument(
+        from pages: ScannedPages,
+        in context: ModelContext,
+        title: String = String(localized: "Scan")
+    ) async throws -> Document {
+        defer { pages.discard() }
+        guard !pages.isEmpty else { throw ScanError.noPages }
+
+        var sourcePages: [ImagesToPDF.Page] = []
+        for url in pages.pageURLs {
+            try Task.checkCancellation()
+            let boxes = await Task.detached(priority: .userInitiated) { () -> [OCRPipeline.RecognizedTextBox] in
+                autoreleasepool {
+                    guard let cgImage = ImagesToPDF.renderedImage(for: ImagesToPDF.Page(url: url))?.cgImage else { return [] }
+                    return OCRPipeline.recognizeBoxes(in: cgImage)
+                }
+            }.value
+            sourcePages.append(ImagesToPDF.Page(url: url, ocrBoxes: boxes))
+        }
+        try Task.checkCancellation()
 
         let id = UUID()
         let filename = "\(id.uuidString).pdf"
         let destinationURL = DocumentStorage.pdfStorageDirectory.appending(path: filename)
+        let renderedURL = pages.directory.appending(path: filename)
 
-        // Render off the main thread. Pages are sized in points via the
-        // shared `ImagesToPDF` layout (longest edge 792 pt) rather than the
-        // camera's pixel dimensions, and the bitmap is capped and embedded
-        // as JPEG. The previous path produced 42"x56" pages holding
-        // uncompressed 12 MP bitmaps — 150 MB+ for a ten-page scan.
+        // Pages are sized in points via the shared `ImagesToPDF` layout
+        // (longest edge 792 pt) rather than the camera's pixel dimensions,
+        // and each bitmap is capped and embedded as JPEG.
         let options = ImagesToPDF.Options(pageSize: .fitImage, jpegQuality: 0.8)
-        let data = await Task.detached(priority: .userInitiated) { () -> Data in
-            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
-            return renderer.pdfData { ctx in
-                for (pageIndex, original) in images.enumerated() {
-                    autoreleasepool {
-                        let image = ImagesToPDF.capped(original)
-                        let (pageRect, drawRect) = ImagesToPDF.layout(for: image.size, options: options)
-                        ctx.beginPage(withBounds: pageRect, pageInfo: [:])
-                        if let jpeg = image.jpegData(compressionQuality: options.jpegQuality),
-                           let compact = UIImage(data: jpeg) {
-                            compact.draw(in: drawRect)
-                        } else {
-                            image.draw(in: drawRect)
-                        }
-                        // Vision boxes are normalised, so they map onto the
-                        // scaled draw rect unchanged.
-                        let boxes = pageIndex < ocrByPage.count ? ocrByPage[pageIndex] : []
-                        ImagesToPDF.drawInvisibleText(boxes, in: drawRect)
-                    }
-                }
-            }
-        }.value
-
-        try data.write(to: destinationURL, options: [.atomic])
+        let renderPages = sourcePages
+        let pageCount: Int
+        do {
+            pageCount = try await Task.detached(priority: .userInitiated) { () throws -> Int in
+                try ImagesToPDF.write(pages: renderPages, to: renderedURL, options: options)
+            }.value
+        } catch {
+            throw ScanError.writeFailed
+        }
+        try Task.checkCancellation()
+        try coordinatedMove(from: renderedURL, to: destinationURL)
 
         let fileSize = (try? FileManager.default
             .attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
         let dateLabel = Date.now.formatted(date: .abbreviated, time: .shortened)
 
-        let aggregateText = ocrByPage
-            .map { $0.map(\.string).joined(separator: "\n") }
+        let aggregateText = sourcePages
+            .map { ($0.ocrBoxes ?? []).map(\.string).joined(separator: "\n") }
             .joined(separator: "\n\n")
 
         let document = Document(
             id: id,
-            title: "\(title) · \(dateLabel)",
+            title: String(localized: "\(title) · \(dateLabel)"),
             filename: filename,
             fileSize: fileSize,
-            pageCount: images.count
+            pageCount: pageCount
         )
-        document.ocrText = aggregateText.isEmpty ? nil : aggregateText
+        document.ocrText = aggregateText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : aggregateText
         document.thumbnailData = await Task.detached(priority: .utility) {
             ThumbnailGenerator.persistableThumbnailData(at: destinationURL)
         }.value
         context.insert(document)
         return document
+    }
+
+    /// Moves the finished PDF into library storage through a file
+    /// coordinator, since the library may live in the iCloud container.
+    nonisolated private static func coordinatedMove(from source: URL, to destination: URL) throws {
+        var coordinationError: NSError?
+        var moveError: Error?
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            writingItemAt: destination,
+            options: .forReplacing,
+            error: &coordinationError
+        ) { url in
+            do {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+                try FileManager.default.moveItem(at: source, to: url)
+            } catch {
+                moveError = error
+            }
+        }
+        if coordinationError != nil || moveError != nil {
+            try? FileManager.default.removeItem(at: source)
+            throw ScanError.writeFailed
+        }
     }
 }

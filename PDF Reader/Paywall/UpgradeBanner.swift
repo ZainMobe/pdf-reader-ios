@@ -38,7 +38,7 @@ struct UpgradeBanner: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: DesignSystem.Spacing.s)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }

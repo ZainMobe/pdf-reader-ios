@@ -23,12 +23,13 @@ struct PaywallView: View {
     /// copy after Restore never claims a trial just began.
     @State private var celebratesTrial = false
     @State private var restoreMessage: String?
+    @State private var showingPendingNotice = false
 
-    private let features: [(systemImage: String, title: String, subtitle: String)] = [
-        ("sparkles", "On-device AI", "Summarize, chat, translate — all private."),
+    private let features: [(systemImage: String, title: LocalizedStringKey, subtitle: LocalizedStringKey)] = [
+        ("sparkles", "AI assistant", "Summarize, chat and translate. Runs on your iPhone when it can; cloud AI only with your permission."),
         ("pencil.and.outline", "Full editor", "Edit text, images, pages, redact, and fill forms."),
         ("signature", "Unlimited signing", "Sign anywhere with your saved signatures."),
-        ("icloud", "Cloud sync", "iCloud, Dropbox, Drive, OneDrive — coming soon."),
+        ("infinity", "No daily limits", "Unlimited AI actions, Pro tools and edits."),
     ]
 
     var body: some View {
@@ -92,9 +93,14 @@ struct PaywallView: View {
             } message: {
                 Text(restoreMessage ?? "")
             }
+            .alert("Purchase Pending Approval", isPresented: $showingPendingNotice) {
+                Button("OK") {}
+            } message: {
+                Text("Your purchase is waiting for approval, for example through Ask to Buy. Pro unlocks automatically once it's approved.")
+            }
             .fullScreenCover(isPresented: $showingCelebration) {
                 CelebrationView(
-                    title: "You're Pro!",
+                    title: String(localized: "You're Pro!"),
                     subtitle: celebrationSubtitle
                 ) {
                     Haptics.success()
@@ -107,9 +113,9 @@ struct PaywallView: View {
 
     private var celebrationSubtitle: String {
         if celebratesTrial {
-            return "Your free trial just started.\nEvery Pro feature is unlocked."
+            return String(localized: "Your free trial just started.\nEvery Pro feature is unlocked.")
         }
-        return "Every Pro feature is now unlocked.\nThank you for supporting PDF AI."
+        return String(localized: "Every Pro feature is now unlocked.\nThank you for supporting PDF AI.")
     }
 
     /// True when the offering loaded but none of its products match the
@@ -146,7 +152,7 @@ struct PaywallView: View {
 
     private var featureList: some View {
         VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
-            ForEach(features, id: \.title) { feature in
+            ForEach(features, id: \.systemImage) { feature in
                 HStack(alignment: .top, spacing: DesignSystem.Spacing.m) {
                     Image(systemName: feature.systemImage)
                         .font(.title3)
@@ -273,24 +279,25 @@ struct PaywallView: View {
     // MARK: - Trial helpers
 
     private var ctaTitle: String {
-        trialDescription(for: selectedTier) != nil ? "Start Free Trial" : "Subscribe"
+        trialDescription(for: selectedTier) != nil ? String(localized: "Start Free Trial") : String(localized: "Subscribe")
     }
 
     private var ctaCaption: String {
         guard let package = packageFor(selectedTier) else { return "" }
         let price = package.storeProduct.localizedPriceString
+        let billed = billedText(price, for: selectedTier)
         if let trial = trialDescription(for: selectedTier) {
-            return "\(trial), then \(price) \(periodSuffix(selectedTier))"
+            return String(localized: "\(trial), then \(billed)")
         }
-        return "\(price) \(periodSuffix(selectedTier))"
+        return billed
     }
 
-    private func periodSuffix(_ tier: SubscriptionTier) -> String {
+    private func billedText(_ price: String, for tier: SubscriptionTier) -> String {
         switch tier.id {
-        case SubscriptionTier.monthly.id: "per month"
-        case SubscriptionTier.yearly.id: "per year"
-        case SubscriptionTier.lifetime.id: "one-time"
-        default: ""
+        case SubscriptionTier.monthly.id: String(localized: "\(price) per month")
+        case SubscriptionTier.yearly.id: String(localized: "\(price) per year")
+        case SubscriptionTier.lifetime.id: String(localized: "\(price) one-time")
+        default: price
         }
     }
 
@@ -310,16 +317,12 @@ struct PaywallView: View {
         let status = eligibility[package.storeProduct.productIdentifier]
         guard status == .eligible || status == nil else { return nil }
 
-        return "\(intro.subscriptionPeriod.value)-\(periodUnitName(intro.subscriptionPeriod)) free trial"
-    }
-
-    private func periodUnitName(_ period: SubscriptionPeriod) -> String {
-        let plural = period.value != 1
-        switch period.unit {
-        case .day: return plural ? "days" : "day"
-        case .week: return plural ? "weeks" : "week"
-        case .month: return plural ? "months" : "month"
-        case .year: return plural ? "years" : "year"
+        let value = intro.subscriptionPeriod.value
+        switch intro.subscriptionPeriod.unit {
+        case .day: return String(localized: "\(value)-day free trial")
+        case .week: return String(localized: "\(value)-week free trial")
+        case .month: return String(localized: "\(value)-month free trial")
+        case .year: return String(localized: "\(value)-year free trial")
         }
     }
 
@@ -403,8 +406,13 @@ struct PaywallView: View {
                 // product-to-entitlement mapping problem in the dashboard.
                 // Say so instead of silently leaving the paywall up.
                 Haptics.error()
-                purchaseError = "Your purchase went through, but Pro isn't active yet. Try Restore Purchases in a moment, or contact support if it persists."
+                purchaseError = String(localized: "Your purchase went through, but Pro isn't active yet. Try Restore Purchases in a moment, or contact support if it persists.")
             }
+        } catch let error as RevenueCat.ErrorCode where error == .purchaseCancelledError {
+            AppAnalytics.log(.purchaseCancelled, purchaseParams)
+        } catch let error as RevenueCat.ErrorCode where error == .paymentPendingError {
+            AppAnalytics.log(.purchasePending, purchaseParams)
+            showingPendingNotice = true
         } catch {
             lastFailure = AppAnalytics.errorLabel(error)
             AppAnalytics.log(.purchaseFailed, purchaseParams.merging([.errorType: lastFailure]) { $1 })
@@ -419,7 +427,7 @@ struct PaywallView: View {
 
     private func restore() async {
         guard Purchases.isConfigured else {
-            restoreMessage = "Purchases aren't available right now. Please try again later."
+            restoreMessage = String(localized: "Purchases aren't available right now. Please try again later.")
             return
         }
         do {
@@ -432,7 +440,7 @@ struct PaywallView: View {
                 Haptics.success()
                 showingCelebration = true
             } else {
-                restoreMessage = "No previous purchases were found for this Apple Account."
+                restoreMessage = String(localized: "No previous purchases were found for this Apple Account.")
             }
         } catch {
             AppAnalytics.log(.restoreCompleted, [.success: false, .errorType: AppAnalytics.errorLabel(error)])

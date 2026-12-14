@@ -13,7 +13,6 @@ struct LibrarySearchView: View {
     @State private var showingCloudConsent = false
     @AppStorage(AppSettings.cloudAIConsent) private var cloudConsent = false
     @State private var query = ""
-    @State private var openingSource: Int?
     @FocusState private var fieldFocused: Bool
 
     private let router = IncomingFileRouter.shared
@@ -79,7 +78,7 @@ struct LibrarySearchView: View {
     }
 
     private var documentsWithTextCount: Int {
-        documents.filter { !($0.ocrText ?? "").isEmpty }.count
+        max(documents.filter { !($0.ocrText ?? "").isEmpty }.count, ask.indexedDocuments)
     }
 
     /// Cheap change signal for re-indexing: keying only on the count missed
@@ -237,11 +236,12 @@ struct LibrarySearchView: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     Spacer()
-                    if openingSource == source.id {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    if let page = source.pageIndex {
+                        Text("Page \(page + 1)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
                 Text(highlighted(source.passage, terms: LibrarySearchIndex.tokenize(ask.lastQuery)))
                     .font(.footnote)
@@ -284,17 +284,12 @@ struct LibrarySearchView: View {
     private func open(sourceNumber: Int) {
         guard let source = ask.sources.first(where: { $0.id == sourceNumber }),
               let doc = documents.first(where: { $0.id == source.documentID }) else { return }
-        openingSource = sourceNumber
-        Task {
-            let page = await LibraryAsk.pageIndex(for: source.passage, in: doc.fileURL)
-            openingSource = nil
-            router.pageToOpen = page
-            router.pendingOpenSource = .aiCitation
-            AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.askLibrary.rawValue, .action: "open_citation"])
-            router.documentToOpen = doc.id
-            router.libraryRequestToken &+= 1
-            dismiss()
-        }
+        router.pageToOpen = source.pageIndex
+        router.pendingOpenSource = .aiCitation
+        AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.askLibrary.rawValue, .action: "open_citation"])
+        router.documentToOpen = doc.id
+        router.libraryRequestToken &+= 1
+        dismiss()
     }
 }
 

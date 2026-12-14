@@ -9,18 +9,27 @@ import SwiftData
 struct DocumentWindowView: View {
     let documentID: UUID?
     @Environment(\.modelContext) private var modelContext
+    @State private var isStorageReady = DocumentStorage.isStorageReady
 
     var body: some View {
-        if let document = resolveDocument() {
-            NavigationStack {
-                ReaderView(document: document, openSource: .newWindow)
+        Group {
+            if !isStorageReady {
+                ProgressView()
+            } else if let document = resolveDocument() {
+                NavigationStack {
+                    ReaderView(document: document, openSource: .newWindow)
+                }
+            } else {
+                ContentUnavailableView(
+                    "Document Not Available",
+                    systemImage: "doc.text",
+                    description: Text("The document may have been deleted or hasn't synced yet.")
+                )
             }
-        } else {
-            ContentUnavailableView(
-                "Document Not Available",
-                systemImage: "doc.text",
-                description: Text("The document may have been deleted or hasn't synced yet.")
-            )
+        }
+        .task {
+            await DocumentStorage.bootstrapStorage()
+            isStorageReady = true
         }
     }
 

@@ -22,6 +22,10 @@ struct SyncStatusView: View {
                 }
             }
 
+            if auth.isConfigured {
+                dropboxSection
+            }
+
             Section {
                 Text("To open files from any installed cloud provider, use **Library → Add → Import PDF**.")
                     .font(.caption)
@@ -124,10 +128,10 @@ struct SyncStatusView: View {
         }
         if count > 0 {
             Haptics.success()
-            backupResult = "Backed up \(count) of \(documents.count) \(documents.count == 1 ? "document" : "documents") to Dropbox."
+            backupResult = String(AttributedString(localized: "Backed up \(count) of ^[\(documents.count) document](inflect: true) to Dropbox.").characters)
         } else {
             Haptics.error()
-            backupResult = backup.lastError ?? "No files were uploaded."
+            backupResult = backup.lastError ?? String(localized: "No files were uploaded.")
         }
     }
 
@@ -173,13 +177,13 @@ struct SyncStatusView: View {
     private func status(for provider: any CloudStorageProvider) -> String {
         switch (provider.isSupported, provider.isInstalled) {
         case (true, true):
-            return "Signed in"
+            return String(localized: "Signed in")
         case (true, false):
             return provider.id == "dropbox"
-                ? "Sign in below to browse and back up"
-                : "Sign in to your Apple Account to sync"
+                ? String(localized: "Sign in below to browse and back up")
+                : String(localized: "Sign in to your Apple Account to sync")
         case (false, _):
-            return "SDK integration in progress"
+            return String(localized: "Not available yet")
         }
     }
 }

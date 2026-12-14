@@ -1,4 +1,6 @@
+import Foundation
 import SwiftUI
+import UIKit
 import WidgetKit
 
 /// Recently opened documents, deep-linking straight into the Reader.
@@ -121,7 +123,7 @@ struct RecentsView: View {
                 Text(recent.title)
                     .font(.footnote.weight(.medium))
                     .lineLimit(1)
-                Text(subtitle(recent))
+                subtitle(recent)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -131,11 +133,19 @@ struct RecentsView: View {
         .redacted(reason: entry.isPlaceholder ? .placeholder : [])
     }
 
-    private func subtitle(_ recent: WidgetSnapshot.Recent) -> String {
-        let pages = "\(recent.pageCount) \(recent.pageCount == 1 ? "page" : "pages")"
-        if let opened = recent.lastOpened {
-            return pages + " · " + opened.formatted(.relative(presentation: .named))
+    private func subtitle(_ recent: WidgetSnapshot.Recent) -> some View {
+        HStack(spacing: 0) {
+            if recent.isPasswordProtected == true || recent.pageCount <= 0 {
+                Text("Password protected")
+            } else if recent.pageCount == 1 {
+                Text("1 page")
+            } else {
+                Text("\(recent.pageCount) pages")
+            }
+            if let opened = recent.lastOpened {
+                Text(verbatim: " · ")
+                Text(opened, format: .relative(presentation: .named))
+            }
         }
-        return pages
     }
 }

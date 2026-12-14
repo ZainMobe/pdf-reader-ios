@@ -38,6 +38,7 @@ enum DocumentToPDF {
         case emptyResult
         case webFailed(String)
         case timedOut
+        case insecureConnection
 
         var errorDescription: String? {
             switch self {
@@ -45,8 +46,17 @@ enum DocumentToPDF {
             case .emptyResult: "The document rendered as empty pages. It may be protected or contain only unsupported content."
             case .webFailed(let reason): "The page couldn't be loaded: \(reason)"
             case .timedOut: "The document took too long to render."
+            case .insecureConnection: String(localized: "This page uses an insecure connection (http) and couldn't be loaded. Try the https:// address instead.")
             }
         }
+    }
+
+    nonisolated static let maxTextLength = 2_000_000
+    nonisolated static let maxTextFileBytes = 8 * 1024 * 1024
+
+    nonisolated struct PreparedText: @unchecked Sendable {
+        let text: NSAttributedString
+        let truncated: Bool
     }
 
     /// Page geometry for all conversions.
@@ -98,26 +108,31 @@ enum DocumentToPDF {
 
             switch ext {
             case "txt", "text", "log", "csv", "json", "xml", "swift", "py", "js", "ts", "java", "kt", "c", "h", "m", "cpp", "sh", "yml", "yaml":
-                let text = try readText(at: url)
                 let mono = ["json", "xml", "swift", "py", "js", "ts", "java", "kt", "c", "h", "m", "cpp", "sh", "yml", "yaml", "csv", "log"].contains(ext)
-                let attributed = plainAttributed(text, monospaced: mono)
-                let data = try TextRenderer.render(attributed, page: page)
-                return Output(data: data, pageCount: PDFDocument(data: data)?.pageCount ?? 0, note: nil, title: title)
+                let prepared = try await prepareText {
+                    let (text, cut) = try readText(at: url)
+                    return (plainAttributed(text, monospaced: mono), cut)
+                }
+                return try renderPrepared(prepared, page: page, note: nil, title: title)
 
             case "md", "markdown":
-                let text = try readText(at: url)
-                let attributed = markdownAttributed(text)
-                let data = try TextRenderer.render(attributed, page: page)
-                return Output(data: data, pageCount: PDFDocument(data: data)?.pageCount ?? 0, note: nil, title: title)
+                let prepared = try await prepareText {
+                    let (text, cut) = try readText(at: url)
+                    return (markdownAttributed(text), cut)
+                }
+                return try renderPrepared(prepared, page: page, note: nil, title: title)
 
             case "rtf", "rtfd":
-                let attributed = try NSAttributedString(
-                    url: url,
-                    options: [.documentType: ext == "rtf" ? NSAttributedString.DocumentType.rtf : .rtfd],
-                    documentAttributes: nil
-                )
-                let data = try TextRenderer.render(attributed, page: page)
-                return Output(data: data, pageCount: PDFDocument(data: data)?.pageCount ?? 0, note: nil, title: title)
+                let isRTF = ext == "rtf"
+                let prepared = try await prepareText {
+                    let attributed = try NSAttributedString(
+                        url: url,
+                        options: [.documentType: isRTF ? NSAttributedString.DocumentType.rtf : .rtfd],
+                        documentAttributes: nil
+                    )
+                    return (attributed, false)
+                }
+                return try renderPrepared(prepared, page: page, note: nil, title: title)
 
             case "html", "htm", "xhtml":
                 let data = try await WebRenderer.render(.file(url), page: page)
@@ -133,13 +148,16 @@ enum DocumentToPDF {
                    !(await isBlank(data)) {
                     return Output(data: data, pageCount: count, note: nil, title: title)
                 }
+                try Task.checkCancellation()
                 // Text fallback for Office Open XML.
                 if OfficeTextExtractor.kind(of: url) != nil {
-                    let attributed = try OfficeTextExtractor.attributedText(from: url)
-                    let data = try TextRenderer.render(attributed, page: page)
-                    return Output(
-                        data: data,
-                        pageCount: PDFDocument(data: data)?.pageCount ?? 0,
+                    let prepared = try await prepareText {
+                        let attributed = try OfficeTextExtractor.attributedText(from: url)
+                        return (attributed, false)
+                    }
+                    return try renderPrepared(
+                        prepared,
+                        page: page,
                         note: "Converted as text. Images and complex layout were simplified.",
                         title: title
                     )
@@ -154,7 +172,46 @@ enum DocumentToPDF {
 
     // MARK: - Text helpers
 
-    private static func plainAttributed(_ text: String, monospaced: Bool) -> NSAttributedString {
+    private static func prepareText(
+        _ work: @escaping @Sendable () throws -> (NSAttributedString, Bool)
+    ) async throws -> PreparedText {
+        let prepared = try await Task.detached(priority: .userInitiated) { () throws -> PreparedText in
+            let (attributed, cutWhileReading) = try work()
+            let (limited, cut) = Self.capped(attributed, alreadyCut: cutWhileReading)
+            return PreparedText(text: limited, truncated: cut)
+        }.value
+        try Task.checkCancellation()
+        return prepared
+    }
+
+    private static func renderPrepared(_ prepared: PreparedText, page: PageSetup, note: String?, title: String) throws -> Output {
+        let data = try TextRenderer.render(prepared.text, page: page)
+        var finalNote = note
+        if prepared.truncated {
+            let truncation = String(localized: "The document was too long and was truncated.")
+            finalNote = finalNote.map { $0 + " " + truncation } ?? truncation
+        }
+        return Output(data: data, pageCount: PDFDocument(data: data)?.pageCount ?? 0, note: finalNote, title: title)
+    }
+
+    nonisolated private static func capped(_ attributed: NSAttributedString, alreadyCut: Bool) -> (NSAttributedString, Bool) {
+        guard attributed.length > maxTextLength || alreadyCut else { return (attributed, false) }
+        let out: NSMutableAttributedString
+        if attributed.length > maxTextLength {
+            let ns = attributed.string as NSString
+            let end = ns.rangeOfComposedCharacterSequence(at: maxTextLength).location
+            out = NSMutableAttributedString(attributedString: attributed.attributedSubstring(from: NSRange(location: 0, length: end)))
+        } else {
+            out = NSMutableAttributedString(attributedString: attributed)
+        }
+        out.append(NSAttributedString(string: "\n\n" + String(localized: "(truncated)") + "\n", attributes: [
+            .font: UIFont.italicSystemFont(ofSize: 11),
+            .foregroundColor: UIColor.darkGray,
+        ]))
+        return (out, true)
+    }
+
+    nonisolated private static func plainAttributed(_ text: String, monospaced: Bool) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
         style.paragraphSpacing = monospaced ? 0 : 6
@@ -168,7 +225,7 @@ enum DocumentToPDF {
         ])
     }
 
-    private static func markdownAttributed(_ text: String) -> NSAttributedString {
+    nonisolated private static func markdownAttributed(_ text: String) -> NSAttributedString {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .full
         options.failurePolicy = .returnPartiallyParsedIfPossible
@@ -232,15 +289,26 @@ enum DocumentToPDF {
     /// Reads a text file, detecting its encoding. Falls back to Windows-1252
     /// (the usual encoding of CSVs exported from Excel on Windows) instead of
     /// failing with an opaque "couldn't be opened using text encoding" error.
-    private static func readText(at url: URL) throws -> String {
+    nonisolated private static func readText(at url: URL) throws -> (String, Bool) {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size > maxTextFileBytes {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: maxTextFileBytes) ?? Data()
+            for trim in 0...3 where data.count > trim {
+                if let text = String(data: data.dropLast(trim), encoding: .utf8) { return (text, true) }
+            }
+            if let text = String(data: data, encoding: .windowsCP1252) { return (text, true) }
+            return (String(decoding: data, as: UTF8.self), true)
+        }
         var encoding = String.Encoding.utf8
         if let text = try? String(contentsOf: url, usedEncoding: &encoding) {
-            return text
+            return (text, false)
         }
         if let text = try? String(contentsOf: url, encoding: .utf8) {
-            return text
+            return (text, false)
         }
-        return try String(contentsOf: url, encoding: .windowsCP1252)
+        return (try String(contentsOf: url, encoding: .windowsCP1252), false)
     }
 
     /// Cheap blank-page check: renders page 1 tiny and looks for any pixel
@@ -342,6 +410,7 @@ enum DocumentToPDF {
             let renderer = WebRenderer()
             defer { renderer.tearDown() }
             try await renderer.load(source, timeout: timeout)
+            try Task.checkCancellation()
             return try renderer.paginate(page: page)
         }
 
@@ -368,8 +437,12 @@ enum DocumentToPDF {
                 continuation = c
                 timeoutTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(timeout))
-                    guard !Task.isCancelled else { return }
-                    self?.finish(.failure(ConversionError.timedOut))
+                    guard !Task.isCancelled, let self else { return }
+                    if let webView = self.webView, webView.estimatedProgress > 0.5 {
+                        self.finish(.success(()))
+                    } else {
+                        self.finish(.failure(ConversionError.timedOut))
+                    }
                 }
                 switch source {
                 case .file(let url):
@@ -381,10 +454,39 @@ enum DocumentToPDF {
                 }
             }
 
+            if source.runsScripts {
+                await loadLazyContent(in: webView)
+            }
             // Give lazy layouts, web fonts and document previews a moment
             // to settle before printing.
             try? await Task.sleep(for: .milliseconds(source.isWeb ? 1200 : 700))
             Self.lastTitle = webView.title?.isEmpty == false ? webView.title : nil
+        }
+
+        private func loadLazyContent(in webView: WKWebView) async {
+            let script = """
+            const images = Array.from(document.images);
+            for (const img of images) {
+                if (img.loading === 'lazy') { img.loading = 'eager'; }
+                const lazySource = img.getAttribute('data-src');
+                if (lazySource && !img.getAttribute('src')) { img.setAttribute('src', lazySource); }
+            }
+            const root = document.scrollingElement || document.documentElement;
+            const height = root ? root.scrollHeight : 0;
+            const step = Math.max(window.innerHeight || 0, 400);
+            for (let i = 0, y = 0; i < 40 && y < height; i++, y += step) {
+                window.scrollTo(0, y);
+                await new Promise(r => setTimeout(r, 60));
+            }
+            window.scrollTo(0, 0);
+            const pending = Array.from(document.images).filter(img => !img.complete).map(img => new Promise(r => {
+                img.addEventListener('load', r, { once: true });
+                img.addEventListener('error', r, { once: true });
+            }));
+            await Promise.race([Promise.all(pending), new Promise(r => setTimeout(r, 4000))]);
+            return document.readyState;
+            """
+            _ = try? await webView.callAsyncJavaScript(script, contentWorld: .page)
         }
 
         private func paginate(page: PageSetup) throws -> Data {
@@ -416,10 +518,21 @@ enum DocumentToPDF {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            finish(.failure(ConversionError.webFailed(error.localizedDescription)))
+            fail(with: error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            fail(with: error)
+        }
+
+        private func fail(with error: Error) {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+            if ns.domain == "WebKitErrorDomain" || ns.domain == WKError.errorDomain, ns.code == 102 { return }
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+                finish(.failure(ConversionError.insecureConnection))
+                return
+            }
             finish(.failure(ConversionError.webFailed(error.localizedDescription)))
         }
 
@@ -433,5 +546,12 @@ private extension DocumentToPDF.Source {
     var isWeb: Bool {
         if case .web = self { return true }
         return false
+    }
+
+    var runsScripts: Bool {
+        switch self {
+        case .web: true
+        case .file(let url): ["html", "htm", "xhtml"].contains(url.pathExtension.lowercased())
+        }
     }
 }

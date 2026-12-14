@@ -99,7 +99,6 @@ struct FormFillSheet: View {
                 // Only tell the host (which reloads its PDFView) when the
                 // write actually succeeded.
                 if case .done = filler.state {
-                    EntitlementStore.shared.recordUse(.aiAction)
                     onApplied()
                 }
             } label: {

@@ -29,6 +29,8 @@ enum PDFOperations {
         case invalidPageRange
         case compressionDidNotShrink
         case incorrectPassword
+        case incorrectOwnerPassword
+        case ownerPasswordRequired
         case notEncrypted
         case unreadableSource(String)
         case incompleteOutput(expected: Int, written: Int)
@@ -51,6 +53,10 @@ enum PDFOperations {
                 "This PDF can't be made smaller. It is mostly text and vector graphics, which are already compact. Compression works best on scanned or photo-heavy PDFs."
             case .incorrectPassword:
                 "That password didn't open the PDF. Check it and try again."
+            case .incorrectOwnerPassword:
+                String(localized: "That isn't this PDF's owner password. Its protection can only be removed with the owner password.")
+            case .ownerPasswordRequired:
+                String(localized: "This PDF's owner limits what can be done with it. Enter the owner password, not the open password, to remove its protection.")
             case .notEncrypted:
                 "This PDF isn't password-protected, so there's nothing to remove."
             case .unreadableSource(let title):
@@ -67,6 +73,17 @@ enum PDFOperations {
     /// entered earlier, so this only fires for documents we've never unlocked.
     nonisolated static func ensureUnlocked(_ pdf: PDFDocument) throws {
         if pdf.isLocked { throw OpError.sourceEncrypted }
+    }
+
+    nonisolated static func sourceProtection(
+        of pdf: PDFDocument,
+        at url: URL,
+        requiring action: PDFProtection.Action
+    ) throws -> PDFProtection {
+        try ensureUnlocked(pdf)
+        let protection = PDFProtection(document: pdf, url: url)
+        try protection.require(action)
+        return protection
     }
 
     nonisolated enum CompressionQuality: String, CaseIterable, Identifiable, Sendable {
@@ -147,6 +164,7 @@ enum PDFOperations {
         let thumbnailData: Data?
         /// Embedded text, so the result is searchable straight away.
         let text: String?
+        let isEncrypted: Bool
     }
 
     static func makeTarget() -> Target {
@@ -183,7 +201,11 @@ enum PDFOperations {
             pageCount: file.pageCount
         )
         document.thumbnailData = file.thumbnailData
-        document.ocrText = file.text
+        if file.isEncrypted {
+            if let text = file.text { LockedTextStore.store(text, for: document.fileURL) }
+        } else {
+            document.ocrText = file.text
+        }
         context.insert(document)
         return document
     }
@@ -241,6 +263,34 @@ enum PDFOperations {
         try place(scratch, at: destination, expectedPages: expectedPages)
     }
 
+    nonisolated static func write(
+        _ pdf: PDFDocument,
+        to destination: URL,
+        protection: PDFProtection,
+        options extra: [PDFDocumentWriteOption: Any] = [:],
+        expectedPages: Int? = nil
+    ) throws {
+        let resolved = protection.resolvedForWriting()
+        let options = resolved.writeOptions.merging(extra) { current, _ in current }
+        try write(pdf, to: destination, options: options, expectedPages: expectedPages)
+        resolved.persist(for: destination)
+    }
+
+    nonisolated static func place(
+        _ scratch: URL,
+        at destination: URL,
+        protection: PDFProtection,
+        expectedPages: Int? = nil
+    ) throws {
+        guard protection.isEncrypted else {
+            try place(scratch, at: destination, expectedPages: expectedPages)
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        guard let rendered = PDFDocument(url: scratch) else { throw OpError.writeFailed }
+        try write(rendered, to: destination, protection: protection, expectedPages: expectedPages)
+    }
+
     /// Reads back what was written: size, page count, searchable text and a
     /// thumbnail.
     nonisolated static func describe(_ target: Target, pageCount: Int? = nil, includeText: Bool = true) -> WrittenFile {
@@ -256,7 +306,8 @@ enum PDFOperations {
             fileSize: fileSize(at: target.url),
             pageCount: pageCount ?? pdf?.pageCount ?? 0,
             thumbnailData: ThumbnailGenerator.persistableThumbnailData(at: target.url),
-            text: text
+            text: text,
+            isEncrypted: pdf?.isEncrypted ?? false
         )
     }
 
@@ -305,19 +356,24 @@ enum PDFOperations {
         let title: String
     }
 
+    nonisolated struct MergeOutcome: Sendable {
+        let file: WrittenFile
+        let protectionSourceTitle: String?
+    }
+
     @discardableResult
     static func merge(
         _ documents: [Document],
         title: String,
         in context: ModelContext
-    ) async throws -> Document {
+    ) async throws -> (document: Document, protectionSourceTitle: String?) {
         guard !documents.isEmpty else { throw OpError.noSourceDocument }
         let sources = documents.map { MergeSource(url: $0.fileURL, title: $0.title) }
         let target = makeTarget()
-        let written = try await runInBackground {
+        let outcome = try await runInBackground {
             try mergeFiles(sources, target: target)
         }
-        return register(written, title: title, in: context)
+        return (register(outcome.file, title: title, in: context), outcome.protectionSourceTitle)
     }
 
     /// Appends every page of every source, in order.
@@ -326,29 +382,46 @@ enum PDFOperations {
     /// across, fails the whole merge. The previous version skipped such pages
     /// with `continue`, which produced a shorter file and still reported
     /// success.
-    nonisolated static func mergeFiles(_ sources: [MergeSource], target: Target) throws -> WrittenFile {
+    nonisolated static func mergeFiles(_ sources: [MergeSource], target: Target) throws -> MergeOutcome {
         let merged = PDFDocument()
         // Pages inserted without copying still belong to their source
         // document, so the sources must outlive the write.
         var keepAlive: [PDFDocument] = []
         var expected = 0
+        var protection: PDFProtection?
+        var protectionSourceTitle: String?
+        let root = PDFOutline()
+        merged.outlineRoot = root
 
         for source in sources {
             if Task.isCancelled { throw CancellationError() }
             guard let pdf = PDFDocument.opened(at: source.url) else {
                 throw OpError.unreadableSource(source.title)
             }
-            if pdf.isLocked { throw OpError.sourceEncrypted }
+            let found = try sourceProtection(of: pdf, at: source.url, requiring: .assemblePages)
             guard pdf.pageCount > 0 else { throw OpError.unreadableSource(source.title) }
+            if protection == nil, found.isEncrypted {
+                protection = found
+                protectionSourceTitle = source.title
+            }
+            if keepAlive.isEmpty, let attributes = pdf.documentAttributes {
+                merged.documentAttributes = attributes
+            }
 
-            for pageIndex in 0..<pdf.pageCount {
-                guard let page = pdf.page(at: pageIndex) else {
-                    throw OpError.unreadableSource(source.title)
+            let indices = Array(0..<pdf.pageCount)
+            let map = try appendPages(of: pdf, indices: indices, to: merged)
+            retargetLinks(on: indices.compactMap { map[$0] }, source: pdf, map: map)
+            if let first = map[0] {
+                let entry = PDFOutline()
+                entry.label = source.title
+                entry.destination = PDFDestination(
+                    page: first,
+                    at: CGPoint(x: 0, y: first.bounds(for: .cropBox).maxY)
+                )
+                root.insertChild(entry, at: root.numberOfChildren)
+                if let sourceRoot = pdf.outlineRoot {
+                    copyOutline(children: sourceRoot, source: pdf, map: map, into: entry)
                 }
-                // `copy()` returns nil for some pages (seen with annotated
-                // pages); the page itself can be inserted instead.
-                let carried = (page.copy() as? PDFPage) ?? page
-                merged.insert(carried, at: merged.pageCount)
             }
             expected += pdf.pageCount
             keepAlive.append(pdf)
@@ -358,9 +431,107 @@ enum PDFOperations {
             }
         }
 
-        try write(merged, to: target.url, expectedPages: expected)
+        try write(merged, to: target.url, protection: protection ?? .unprotected, expectedPages: expected)
         keepAlive.removeAll()
-        return describe(target, pageCount: expected)
+        return MergeOutcome(
+            file: describe(target, pageCount: expected),
+            protectionSourceTitle: protectionSourceTitle
+        )
+    }
+
+    nonisolated private static func appendPages(
+        of pdf: PDFDocument,
+        indices: [Int],
+        to output: PDFDocument
+    ) throws -> [Int: PDFPage] {
+        var map: [Int: PDFPage] = [:]
+        for index in indices {
+            if Task.isCancelled { throw CancellationError() }
+            guard let page = pdf.page(at: index) else {
+                throw OpError.incompleteOutput(expected: indices.count, written: map.count)
+            }
+            // `copy()` returns nil for some pages (seen with annotated
+            // pages); the page itself can be inserted instead.
+            let carried = (page.copy() as? PDFPage) ?? page
+            output.insert(carried, at: output.pageCount)
+            map[index] = carried
+        }
+        return map
+    }
+
+    nonisolated private static func goToDestination(of annotation: PDFAnnotation) -> PDFDestination? {
+        annotation.destination ?? (annotation.action as? PDFActionGoTo)?.destination
+    }
+
+    nonisolated private static func mappedPage(
+        for destination: PDFDestination,
+        in source: PDFDocument,
+        map: [Int: PDFPage]
+    ) -> PDFPage? {
+        guard let page = destination.page else { return nil }
+        let index = source.index(for: page)
+        if index != NSNotFound, let mapped = map[index] { return mapped }
+        return map.values.first { $0 === page }
+    }
+
+    nonisolated private static func retargetLinks(
+        on pages: [PDFPage],
+        source: PDFDocument,
+        map: [Int: PDFPage]
+    ) {
+        for page in pages {
+            for annotation in page.annotations where annotation.type == "Link" {
+                guard let destination = goToDestination(of: annotation) else { continue }
+                guard let target = mappedPage(for: destination, in: source, map: map) else {
+                    page.removeAnnotation(annotation)
+                    continue
+                }
+                let moved = PDFDestination(page: target, at: destination.point)
+                if annotation.destination != nil {
+                    annotation.destination = moved
+                } else {
+                    annotation.action = PDFActionGoTo(destination: moved)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func copyOutline(
+        children item: PDFOutline,
+        source: PDFDocument,
+        map: [Int: PDFPage],
+        into parent: PDFOutline
+    ) {
+        for childIndex in 0..<item.numberOfChildren {
+            guard let child = item.child(at: childIndex) else { continue }
+            let destination = child.destination ?? (child.action as? PDFActionGoTo)?.destination
+            if let destination, let page = mappedPage(for: destination, in: source, map: map) {
+                let copy = PDFOutline()
+                copy.label = child.label
+                copy.destination = PDFDestination(page: page, at: destination.point)
+                copy.isOpen = child.isOpen
+                parent.insertChild(copy, at: parent.numberOfChildren)
+                copyOutline(children: child, source: source, map: map, into: copy)
+            } else {
+                copyOutline(children: child, source: source, map: map, into: parent)
+            }
+        }
+    }
+
+    nonisolated private static func assemble(_ pdf: PDFDocument, indices: [Int]) throws -> PDFDocument {
+        let part = PDFDocument()
+        let map = try appendPages(of: pdf, indices: indices, to: part)
+        retargetLinks(on: indices.compactMap { map[$0] }, source: pdf, map: map)
+        if let attributes = pdf.documentAttributes {
+            part.documentAttributes = attributes
+        }
+        if let sourceRoot = pdf.outlineRoot {
+            let root = PDFOutline()
+            part.outlineRoot = root
+            copyOutline(children: sourceRoot, source: pdf, map: map, into: root)
+            if root.numberOfChildren == 0 { part.outlineRoot = nil }
+        }
+        return part
     }
 
     // MARK: - Compress
@@ -404,7 +575,7 @@ enum PDFOperations {
         progress: @escaping @Sendable (Double) -> Void
     ) throws -> CompressionOutcome {
         guard let pdf = PDFDocument.opened(at: source) else { throw OpError.noSourceDocument }
-        try ensureUnlocked(pdf)
+        let protection = try sourceProtection(of: pdf, at: source, requiring: .modifyContent)
         let total = pdf.pageCount
         guard total > 0 else { throw OpError.noSourceDocument }
         let originalSize = max(fileSize(at: source), 1)
@@ -447,7 +618,7 @@ enum PDFOperations {
             try rasterise(pdf, quality: candidate, to: scratch, progress: progress)
             let size = fileSize(at: scratch)
             if size > 0, size < originalSize {
-                try place(scratch, at: target.url, expectedPages: total)
+                try place(scratch, at: target.url, protection: protection, expectedPages: total)
                 return CompressionOutcome(
                     file: describe(target, pageCount: total, includeText: false),
                     used: candidate,
@@ -475,7 +646,7 @@ enum PDFOperations {
     nonisolated private static let maxRasterEdge: CGFloat = 6_000
 
     nonisolated private static func jpegData(for page: PDFPage, quality: CompressionQuality) -> Data? {
-        let box = page.bounds(for: .mediaBox)
+        let box = page.displaySize(for: .cropBox)
         guard box.width > 0, box.height > 0 else { return nil }
         var scale = quality.dpi / 72.0
         let longest = max(box.width, box.height) * scale
@@ -495,7 +666,7 @@ enum PDFOperations {
             cg.fill(CGRect(origin: .zero, size: imageSize))
             cg.translateBy(x: 0, y: imageSize.height)
             cg.scaleBy(x: scale, y: -scale)
-            page.draw(with: .mediaBox, to: cg)
+            page.drawUpright(in: cg, box: .cropBox)
         }
         return image.jpegData(compressionQuality: quality.jpegQuality)
     }
@@ -511,7 +682,7 @@ enum PDFOperations {
         progress: @Sendable (Double) -> Void
     ) throws {
         guard let firstPage = pdf.page(at: 0) else { throw OpError.noSourceDocument }
-        var initialMediaBox = firstPage.bounds(for: .mediaBox)
+        var initialMediaBox = CGRect(origin: .zero, size: firstPage.displaySize(for: .cropBox))
         guard let cgContext = CGContext(url as CFURL, mediaBox: &initialMediaBox, nil) else {
             throw OpError.writeFailed
         }
@@ -524,7 +695,7 @@ enum PDFOperations {
             }
             autoreleasepool {
                 guard let page = pdf.page(at: index) else { return }
-                var pageMediaBox = page.bounds(for: .mediaBox)
+                var pageMediaBox = CGRect(origin: .zero, size: page.displaySize(for: .cropBox))
                 let mediaBoxData = NSData(bytes: &pageMediaBox, length: MemoryLayout<CGRect>.size)
                 let pageInfo: [String: Any] = [
                     kCGPDFContextMediaBox as String: mediaBoxData
@@ -553,7 +724,60 @@ enum PDFOperations {
 
     nonisolated enum Overlay: Sendable {
         case watermark(text: String, opacity: CGFloat)
-        case pageNumbers
+        case pageNumbers(PageNumberStyle)
+    }
+
+    nonisolated struct PageNumberStyle: Sendable {
+        nonisolated enum Format: String, CaseIterable, Identifiable, Sendable {
+            case slashTotal, number, pageNumber, numberOfTotal, pageNumberOfTotal
+
+            var id: Self { self }
+
+            var label: String {
+                switch self {
+                case .slashTotal: String(localized: "1 / N")
+                case .number: String(localized: "1")
+                case .pageNumber: String(localized: "Page 1")
+                case .numberOfTotal: String(localized: "1 of N")
+                case .pageNumberOfTotal: String(localized: "Page 1 of N")
+                }
+            }
+
+            func text(_ number: Int, last: Int) -> String {
+                switch self {
+                case .slashTotal: "\(number) / \(last)"
+                case .number: "\(number)"
+                case .pageNumber: String(localized: "Page \(number)")
+                case .numberOfTotal: String(localized: "\(number) of \(last)")
+                case .pageNumberOfTotal: String(localized: "Page \(number) of \(last)")
+                }
+            }
+        }
+
+        nonisolated enum Position: String, CaseIterable, Identifiable, Sendable {
+            case bottomRight, bottomCenter, bottomLeft, topRight, topCenter, topLeft
+
+            var id: Self { self }
+
+            var label: String {
+                switch self {
+                case .bottomRight: String(localized: "Bottom right")
+                case .bottomCenter: String(localized: "Bottom centre")
+                case .bottomLeft: String(localized: "Bottom left")
+                case .topRight: String(localized: "Top right")
+                case .topCenter: String(localized: "Top centre")
+                case .topLeft: String(localized: "Top left")
+                }
+            }
+
+            var isTop: Bool {
+                self == .topRight || self == .topCenter || self == .topLeft
+            }
+        }
+
+        var startNumber = 1
+        var format: Format = .slashTotal
+        var position: Position = .bottomRight
     }
 
     /// Adds a diagonal text watermark to every page. Pages are re-rendered
@@ -568,13 +792,15 @@ enum PDFOperations {
         try await overlay(source, .watermark(text: text, opacity: opacity), titleSuffix: "(Watermarked)", in: context)
     }
 
-    /// Adds a "N / Total" page number to the bottom-right of each page.
+    /// Adds a page number to each page, by default "N / Total" in the
+    /// bottom-right.
     @discardableResult
     static func addPageNumbers(
         _ source: Document,
+        style: PageNumberStyle = PageNumberStyle(),
         in context: ModelContext
     ) async throws -> Document {
-        try await overlay(source, .pageNumbers, titleSuffix: "(Numbered)", in: context)
+        try await overlay(source, .pageNumbers(style), titleSuffix: "(Numbered)", in: context)
     }
 
     private static func overlay(
@@ -601,13 +827,14 @@ enum PDFOperations {
         else {
             throw OpError.noSourceDocument
         }
-        try ensureUnlocked(pdf)
+        let protection = try sourceProtection(of: pdf, at: source, requiring: .modifyContent)
 
         let totalPages = pdf.pageCount
         let scratch = scratchURL()
         var cancelled = false
         do {
-            try UIGraphicsPDFRenderer(bounds: firstPage.bounds(for: .mediaBox)).writePDF(to: scratch) { ctx in
+            let firstBounds = uprightBounds(of: firstPage)
+            try UIGraphicsPDFRenderer(bounds: firstBounds).writePDF(to: scratch) { ctx in
                 for index in 0..<totalPages {
                     if Task.isCancelled {
                         cancelled = true
@@ -615,7 +842,7 @@ enum PDFOperations {
                     }
                     autoreleasepool {
                         guard let page = pdf.page(at: index) else { return }
-                        let pageBounds = page.bounds(for: .mediaBox)
+                        let pageBounds = uprightBounds(of: page)
                         ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
 
                         let cgContext = ctx.cgContext
@@ -624,14 +851,18 @@ enum PDFOperations {
                         cgContext.saveGState()
                         cgContext.translateBy(x: 0, y: pageBounds.height)
                         cgContext.scaleBy(x: 1, y: -1)
-                        page.draw(with: .mediaBox, to: cgContext)
+                        page.drawUpright(in: cgContext, box: .cropBox)
                         cgContext.restoreGState()
 
                         switch overlay {
                         case .watermark(let text, let opacity):
                             drawWatermark(text: text, opacity: opacity, in: pageBounds)
-                        case .pageNumbers:
-                            drawPageNumber(current: index + 1, total: totalPages, in: pageBounds)
+                        case .pageNumbers(let style):
+                            let label = style.format.text(
+                                style.startNumber + index,
+                                last: style.startNumber + totalPages - 1
+                            )
+                            drawPageNumber(label, position: style.position, in: pageBounds)
                         }
                     }
                 }
@@ -644,8 +875,13 @@ enum PDFOperations {
             try? FileManager.default.removeItem(at: scratch)
             throw CancellationError()
         }
-        try place(scratch, at: target.url, expectedPages: totalPages)
+        try place(scratch, at: target.url, protection: protection, expectedPages: totalPages)
         return describe(target, pageCount: totalPages)
+    }
+
+    nonisolated private static func uprightBounds(of page: PDFPage) -> CGRect {
+        let size = page.displaySize(for: .cropBox)
+        return CGRect(x: 0, y: 0, width: max(size.width, 1), height: max(size.height, 1))
     }
 
     nonisolated private static func drawWatermark(text: String, opacity: CGFloat, in pageRect: CGRect) {
@@ -678,20 +914,30 @@ enum PDFOperations {
         context.restoreGState()
     }
 
-    nonisolated private static func drawPageNumber(current: Int, total: Int, in pageRect: CGRect) {
+    nonisolated private static func drawPageNumber(
+        _ label: String,
+        position: PageNumberStyle.Position,
+        in pageRect: CGRect
+    ) {
+        let shortSide = min(pageRect.width, pageRect.height)
+        guard shortSide >= 36 else { return }
         // `UIColor.label` is white in dark mode, which made page numbers
         // invisible on white pages when the tool ran on a dark-mode device.
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 10, weight: .medium),
+            .font: UIFont.systemFont(ofSize: min(max(shortSide * 0.018, 4), 48), weight: .medium),
             .foregroundColor: UIColor.black.withAlphaComponent(0.7),
         ]
-        let attributed = NSAttributedString(string: "\(current) / \(total)", attributes: attributes)
+        let attributed = NSAttributedString(string: label, attributes: attributes)
         let size = attributed.size()
-        let margin: CGFloat = 24
-        attributed.draw(at: CGPoint(
-            x: pageRect.maxX - size.width - margin,
-            y: pageRect.maxY - size.height - margin
-        ))
+        let margin = shortSide * 0.04
+        let x: CGFloat
+        switch position {
+        case .bottomLeft, .topLeft: x = pageRect.minX + margin
+        case .bottomCenter, .topCenter: x = pageRect.midX - size.width / 2
+        case .bottomRight, .topRight: x = pageRect.maxX - size.width - margin
+        }
+        let y = position.isTop ? pageRect.minY + margin : pageRect.maxY - size.height - margin
+        attributed.draw(at: CGPoint(x: x, y: y))
     }
 
     // MARK: - Split and extract
@@ -709,11 +955,16 @@ enum PDFOperations {
         let secondTarget = makeTarget()
         let parts = try await runInBackground { () throws -> [WrittenFile] in
             guard let pdf = PDFDocument.opened(at: sourceURL) else { throw OpError.noSourceDocument }
-            try ensureUnlocked(pdf)
+            let protection = try sourceProtection(of: pdf, at: sourceURL, requiring: .assemblePages)
             guard splitAfter > 0, splitAfter < pdf.pageCount else { throw OpError.invalidSplitPoint }
-            let first = try extractFile(from: pdf, pages: 0...(splitAfter - 1), target: firstTarget)
+            let first = try extractFile(from: pdf, pages: 0...(splitAfter - 1), target: firstTarget, protection: protection)
             do {
-                let second = try extractFile(from: pdf, pages: splitAfter...(pdf.pageCount - 1), target: secondTarget)
+                let second = try extractFile(
+                    from: pdf,
+                    pages: splitAfter...(pdf.pageCount - 1),
+                    target: secondTarget,
+                    protection: protection
+                )
                 return [first, second]
             } catch {
                 // Never leave half a split behind.
@@ -724,6 +975,43 @@ enum PDFOperations {
         let firstDoc = register(parts[0], title: "\(title) (Part 1)", in: context)
         let secondDoc = register(parts[1], title: "\(title) (Part 2)", in: context)
         return (firstDoc, secondDoc)
+    }
+
+    @discardableResult
+    static func split(
+        _ source: Document,
+        every pagesPerPart: Int,
+        in context: ModelContext
+    ) async throws -> [Document] {
+        guard pagesPerPart >= 1 else { throw OpError.invalidSplitPoint }
+        let sourceURL = source.fileURL
+        let title = source.title
+        let directory = DocumentStorage.pdfStorageDirectory
+        let parts = try await runInBackground { () throws -> [WrittenFile] in
+            guard let pdf = PDFDocument.opened(at: sourceURL) else { throw OpError.noSourceDocument }
+            let protection = try sourceProtection(of: pdf, at: sourceURL, requiring: .assemblePages)
+            let total = pdf.pageCount
+            guard pagesPerPart < total else { throw OpError.invalidSplitPoint }
+            var written: [WrittenFile] = []
+            do {
+                for start in stride(from: 0, to: total, by: pagesPerPart) {
+                    let end = min(start + pagesPerPart, total) - 1
+                    let id = UUID()
+                    let filename = "\(id.uuidString).pdf"
+                    let target = Target(id: id, filename: filename, url: directory.appending(path: filename))
+                    written.append(try extractFile(from: pdf, pages: start...end, target: target, protection: protection))
+                }
+            } catch {
+                for file in written {
+                    try? FileManager.default.removeItem(at: directory.appending(path: file.filename))
+                }
+                throw error
+            }
+            return written
+        }
+        return parts.enumerated().map { offset, file in
+            register(file, title: "\(title) (Part \(offset + 1))", in: context)
+        }
     }
 
     /// Copies pages `first`...`last` (1-based, inclusive) into a new document.
@@ -739,9 +1027,9 @@ enum PDFOperations {
         let target = makeTarget()
         let written = try await runInBackground { () throws -> WrittenFile in
             guard let pdf = PDFDocument.opened(at: sourceURL) else { throw OpError.noSourceDocument }
-            try ensureUnlocked(pdf)
+            let protection = try sourceProtection(of: pdf, at: sourceURL, requiring: .assemblePages)
             guard first >= 1, last >= first, last <= pdf.pageCount else { throw OpError.invalidPageRange }
-            return try extractFile(from: pdf, pages: (first - 1)...(last - 1), target: target)
+            return try extractFile(from: pdf, pages: (first - 1)...(last - 1), target: target, protection: protection)
         }
         let label = first == last ? "Page \(first)" : "Pages \(first)-\(last)"
         return register(written, title: "\(title) (\(label))", in: context)
@@ -750,17 +1038,11 @@ enum PDFOperations {
     nonisolated private static func extractFile(
         from pdf: PDFDocument,
         pages: ClosedRange<Int>,
-        target: Target
+        target: Target,
+        protection: PDFProtection
     ) throws -> WrittenFile {
-        let part = PDFDocument()
-        for index in pages {
-            if Task.isCancelled { throw CancellationError() }
-            guard let page = pdf.page(at: index), let copy = page.copy() as? PDFPage else {
-                throw OpError.incompleteOutput(expected: pages.count, written: part.pageCount)
-            }
-            part.insert(copy, at: part.pageCount)
-        }
-        try write(part, to: target.url, expectedPages: pages.count)
+        let part = try assemble(pdf, indices: Array(pages))
+        try write(part, to: target.url, protection: protection, expectedPages: pages.count)
         return describe(target, pageCount: pages.count)
     }
 
@@ -784,48 +1066,66 @@ enum PDFOperations {
         let sourceURL = source.fileURL
         let title = source.title
         let target = makeTarget()
-        let written = try await runInBackground {
+        let outcome = try await runInBackground {
             try removePasswordFile(source: sourceURL, password: password, target: target)
         }
         // The user just proved they know the original's password; remember it so
         // the source opens without another prompt too.
-        DocumentPasswordStore.store(password, for: sourceURL)
-        return register(written, title: "\(title) (Unlocked)", in: context)
+        if outcome.sourceWasLocked {
+            DocumentPasswordStore.store(password, for: sourceURL)
+        }
+        return register(outcome.file, title: "\(title) (Unlocked)", in: context)
     }
 
-    nonisolated static func removePasswordFile(source: URL, password: String, target: Target) throws -> WrittenFile {
+    nonisolated struct UnlockOutcome: Sendable {
+        let file: WrittenFile
+        let sourceWasLocked: Bool
+    }
+
+    nonisolated static func removePasswordFile(source: URL, password: String, target: Target) throws -> UnlockOutcome {
         guard let pdf = PDFDocument(url: source) else { throw OpError.noSourceDocument }
-        guard pdf.isLocked else { throw OpError.notEncrypted }
-        guard pdf.unlock(withPassword: password) else { throw OpError.incorrectPassword }
+        guard pdf.isEncrypted else { throw OpError.notEncrypted }
+        let wasLocked = pdf.isLocked
+        if wasLocked {
+            guard pdf.unlock(withPassword: password) else { throw OpError.incorrectPassword }
+            if pdf.permissionsStatus != .owner, let secret = DocumentPasswordStore.ownerSecret(for: source) {
+                _ = pdf.unlock(withPassword: secret.ownerPassword)
+            }
+            if pdf.permissionsStatus != .owner, !allowsEverything(pdf) {
+                throw OpError.ownerPasswordRequired
+            }
+        } else {
+            guard pdf.unlock(withPassword: password), pdf.permissionsStatus == .owner else {
+                throw OpError.incorrectOwnerPassword
+            }
+        }
 
         let total = pdf.pageCount
         guard total > 0 else { throw OpError.noSourceDocument }
-        let decrypted = PDFDocument()
-        for index in 0..<total {
-            if Task.isCancelled { throw CancellationError() }
-            guard let page = pdf.page(at: index), let copy = page.copy() as? PDFPage else {
-                throw OpError.incompleteOutput(expected: total, written: decrypted.pageCount)
-            }
-            decrypted.insert(copy, at: decrypted.pageCount)
-        }
-
-        // Carry the title/author/subject metadata across.
-        if let attributes = pdf.documentAttributes {
-            decrypted.documentAttributes = attributes
-        }
+        // Carries the title/author/subject metadata, outline and internal
+        // links across.
+        let decrypted = try assemble(pdf, indices: Array(0..<total))
 
         try write(decrypted, to: target.url, expectedPages: total)
         // Make sure the protection really is gone before reporting success.
-        guard let check = PDFDocument(url: target.url), !check.isLocked else {
+        guard let check = PDFDocument(url: target.url), !check.isEncrypted else {
             try? FileManager.default.removeItem(at: target.url)
             throw OpError.writeFailed
         }
-        return describe(target, pageCount: total)
+        DocumentPasswordStore.remove(for: target.url)
+        return UnlockOutcome(file: describe(target, pageCount: total), sourceWasLocked: wasLocked)
     }
 
-    /// True when `document` needs a password before it can be read. Used by the
-    /// Remove Password tool to mark which library entries are worth picking.
+    nonisolated private static func allowsEverything(_ pdf: PDFDocument) -> Bool {
+        pdf.allowsPrinting && pdf.allowsCopying && pdf.allowsDocumentChanges
+            && pdf.allowsDocumentAssembly && pdf.allowsContentAccessibility
+            && pdf.allowsCommenting && pdf.allowsFormFieldEntry
+    }
+
+    /// True when `document` is encrypted, either needing a password to open or
+    /// carrying owner restrictions. Used by the Remove Password tool to mark
+    /// which library entries are worth picking.
     static func isPasswordProtected(_ document: Document) -> Bool {
-        PDFDocument(url: document.fileURL)?.isLocked ?? false
+        PDFDocument(url: document.fileURL)?.isEncrypted ?? false
     }
 }

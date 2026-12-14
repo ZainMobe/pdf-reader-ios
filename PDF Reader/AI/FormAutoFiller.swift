@@ -23,6 +23,7 @@ final class FormAutoFiller {
     struct FieldSuggestion: Identifiable {
         let id = UUID()
         let pageIndex: Int
+        let annotationIndex: Int
         let fieldName: String
         var suggestedValue: String
         var accepted: Bool = true
@@ -53,7 +54,8 @@ final class FormAutoFiller {
             // Open, scan widgets and extract text off the main thread.
             struct Scan {
                 var locked = false
-                var detected: [(pageIndex: Int, name: String, current: String)] = []
+                var denied = false
+                var detected: [(pageIndex: Int, annotationIndex: Int, name: String, current: String)] = []
                 var documentText = ""
             }
             let scan: Scan? = await Task.detached(priority: .userInitiated) {
@@ -63,14 +65,18 @@ final class FormAutoFiller {
                     scan.locked = true
                     return scan
                 }
+                if !PDFProtection(document: pdf, url: url).allows(.fillForms) {
+                    scan.denied = true
+                    return scan
+                }
                 let textWidgetType = PDFAnnotationWidgetSubtype.text.rawValue
                 for index in 0..<pdf.pageCount {
                     guard let page = pdf.page(at: index) else { continue }
-                    for annotation in page.annotations where annotation.type == "Widget" {
+                    for (annotationIndex, annotation) in page.annotations.enumerated() where annotation.type == "Widget" {
                         guard annotation.widgetFieldType.rawValue == textWidgetType else { continue }
                         let name = annotation.fieldName ?? "Field \(scan.detected.count + 1)"
                         let current = annotation.widgetStringValue ?? ""
-                        scan.detected.append((index, name, current))
+                        scan.detected.append((index, annotationIndex, name, current))
                     }
                 }
                 if !scan.detected.isEmpty {
@@ -86,6 +92,10 @@ final class FormAutoFiller {
             }
             guard !scan.locked else {
                 self.state = .failed("This PDF is password-protected. Open it in the Reader and enter the password first.")
+                return
+            }
+            guard !scan.denied else {
+                self.state = .failed(PDFProtection.Denied.notPermitted(.fillForms).errorDescription ?? "")
                 return
             }
             let detected = scan.detected
@@ -144,13 +154,16 @@ final class FormAutoFiller {
                     let match = suggested.first { $0.fieldName == field.name }
                     return FieldSuggestion(
                         pageIndex: field.pageIndex,
+                        annotationIndex: field.annotationIndex,
                         fieldName: field.name,
                         suggestedValue: match?.suggestedValue ?? "",
                         accepted: !(match?.suggestedValue ?? "").isEmpty
                     )
                 }
+                if Task.isCancelled { analytics.cancelled(); return }
                 self.suggestions = mapped
                 self.state = .ready
+                EntitlementStore.shared.recordUse(.aiAction)
                 analytics.succeeded(outputChars: nil, [.count: AppAnalytics.countBucket(mapped.filter { !$0.suggestedValue.isEmpty }.count)])
             } catch is CancellationError {
                 analytics.cancelled()
@@ -190,32 +203,41 @@ final class FormAutoFiller {
             return
         }
 
+        let protection = PDFProtection(document: pdf, url: documentURL)
+        do {
+            try protection.require(.fillForms)
+        } catch {
+            state = .failed(error.localizedDescription)
+            return
+        }
+
         let textWidgetType = PDFAnnotationWidgetSubtype.text.rawValue
         var applied = 0
         for suggestion in suggestions where suggestion.accepted && !suggestion.suggestedValue.isEmpty {
             guard let page = pdf.page(at: suggestion.pageIndex) else { continue }
-            var wroteField = false
+            let annotations = page.annotations
+            guard annotations.indices.contains(suggestion.annotationIndex) else { continue }
+            let target = annotations[suggestion.annotationIndex]
+            guard target.type == "Widget", target.widgetFieldType.rawValue == textWidgetType else { continue }
+            target.widgetStringValue = suggestion.suggestedValue
             // Write every widget that shares the field name (a field can have
             // several widgets on a page); count the field once.
-            for annotation in page.annotations where annotation.type == "Widget" {
-                guard
-                    annotation.widgetFieldType.rawValue == textWidgetType,
-                    annotation.fieldName == suggestion.fieldName
-                else { continue }
-                annotation.widgetStringValue = suggestion.suggestedValue
-                wroteField = true
+            if let name = target.fieldName {
+                for annotation in annotations where annotation !== target && annotation.type == "Widget" {
+                    guard
+                        annotation.widgetFieldType.rawValue == textWidgetType,
+                        annotation.fieldName == name
+                    else { continue }
+                    annotation.widgetStringValue = suggestion.suggestedValue
+                }
             }
-            if wroteField { applied += 1 }
+            applied += 1
         }
 
-        // PDFKit writes an unencrypted file by default. `opened(at:)` unlocked
-        // a protected form with its stored password, so re-apply it or the
-        // save would silently strip the protection.
-        var writeOptions: [PDFDocumentWriteOption: Any] = [:]
-        if let password = DocumentPasswordStore.password(for: documentURL) {
-            writeOptions[.userPasswordOption] = password
-            writeOptions[.ownerPasswordOption] = password
-        }
+        // PDFKit writes an unencrypted file by default; keep the source's
+        // passwords and permissions.
+        let resolved = protection.resolvedForWriting()
+        let writeOptions = resolved.writeOptions
 
         // Coordinate the write so a Reader window currently showing this
         // document refreshes via its NSFilePresenter and any concurrent
@@ -237,6 +259,7 @@ final class FormAutoFiller {
             state = .failed("Couldn't save changes.")
             return
         }
+        resolved.persist(for: documentURL)
         state = .done(applied: applied)
         AppAnalytics.log(.aiResultAction, [
             .aiAction: AnalyticsAIAction.formFill.rawValue,

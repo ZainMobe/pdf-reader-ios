@@ -1,43 +1,60 @@
+import Compression
 import Foundation
 
 /// Minimal ZIP support with no third-party dependency.
 ///
 /// Reader: enough of PKZIP to open Office Open XML packages (.docx, .xlsx,
 /// .pptx) and iWork bundles: central directory walk, stored and deflated
-/// entries. Deflate is handled by Foundation (`.zlib` is raw DEFLATE, which
-/// is exactly what ZIP stores).
+/// entries. Deflate is streamed through the Compression framework
+/// (`COMPRESSION_ZLIB` is raw DEFLATE, which is exactly what ZIP stores),
+/// with hard limits on the inflated size so a small "zip bomb" can't
+/// exhaust memory, and every entry is checked against its CRC-32.
 ///
 /// Writer: stored (uncompressed) entries with CRC-32, which is a valid
 /// archive every consumer accepts. Used to produce .docx files; the text
 /// parts are tiny and embedded JPEGs don't compress anyway.
 nonisolated enum ZipArchive {
-    enum ZipError: LocalizedError {
+    static let maxEntrySize = 50 * 1024 * 1024
+    static let maxArchiveSize = 200 * 1024 * 1024
+    static let maxCompressionRatio = 200
+    static let ratioCheckThreshold = 10 * 1024 * 1024
+
+    nonisolated enum ZipError: LocalizedError {
         case notAZip
         case unsupportedCompression(Int)
         case corrupt
+        case tooLarge
+        case zip64
+        case encrypted
 
         var errorDescription: String? {
             switch self {
             case .notAZip: "The file isn't a valid package."
             case .unsupportedCompression: "The package uses unsupported compression."
             case .corrupt: "The package is damaged."
+            case .tooLarge: String(localized: "This file is too large or damaged to convert.")
+            case .zip64: String(localized: "This file uses the ZIP64 format, which isn't supported. Save it again in Office and try once more.")
+            case .encrypted: String(localized: "This file is password protected. Remove the password in Office and try again.")
             }
         }
     }
 
     // MARK: - Reading
 
-    struct Entry {
+    nonisolated struct Entry {
         let name: String
         let method: Int
+        let flags: Int
+        let crc32: UInt32
         let compressedSize: Int
         let uncompressedSize: Int
         let localHeaderOffset: Int
     }
 
-    final class Reader {
+    nonisolated final class Reader {
         private let data: Data
         private(set) var entries: [String: Entry] = [:]
+        private var extractedBytes = 0
 
         init(url: URL) throws {
             data = try Data(contentsOf: url, options: [.mappedIfSafe])
@@ -57,6 +74,16 @@ nonisolated enum ZipArchive {
         /// Decompressed bytes for `name`, or nil when the entry doesn't exist.
         func read(_ name: String) throws -> Data? {
             guard let entry = entries[name] else { return nil }
+            if entry.flags & 0x1 != 0 { throw ZipError.encrypted }
+            let declared = entry.uncompressedSize
+            guard declared >= 0, entry.compressedSize >= 0 else { throw ZipError.corrupt }
+            if declared > ZipArchive.maxEntrySize || extractedBytes + declared > ZipArchive.maxArchiveSize {
+                throw ZipError.tooLarge
+            }
+            if declared > ZipArchive.ratioCheckThreshold,
+               declared / max(entry.compressedSize, 1) > ZipArchive.maxCompressionRatio {
+                throw ZipError.tooLarge
+            }
             let lh = entry.localHeaderOffset
             guard lh >= 0, lh + 30 <= data.count, u32(lh) == 0x0403_4b50 else { throw ZipError.corrupt }
             let nameLen = Int(u16(lh + 26))
@@ -65,18 +92,60 @@ nonisolated enum ZipArchive {
             let end = start + entry.compressedSize
             guard start >= 0, end >= start, end <= data.count else { throw ZipError.corrupt }
             let slice = data.subdata(in: start..<end)
+            let output: Data
             switch entry.method {
             case 0:
-                return slice
+                guard slice.count == declared else { throw ZipError.corrupt }
+                output = slice
             case 8:
-                do {
-                    return try (slice as NSData).decompressed(using: .zlib) as Data
-                } catch {
-                    throw ZipError.corrupt
-                }
+                output = try Self.inflate(slice, limit: declared)
+                guard output.count == declared else { throw ZipError.corrupt }
             default:
                 throw ZipError.unsupportedCompression(entry.method)
             }
+            guard CRC32.checksum(output) == entry.crc32 else { throw ZipError.corrupt }
+            extractedBytes += output.count
+            return output
+        }
+
+        private static func inflate(_ input: Data, limit: Int) throws -> Data {
+            if input.isEmpty {
+                guard limit == 0 else { throw ZipError.corrupt }
+                return Data()
+            }
+            let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+            defer { stream.deallocate() }
+            guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                throw ZipError.corrupt
+            }
+            defer { compression_stream_destroy(stream) }
+
+            let bufferSize = 64 * 1024
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+            defer { buffer.deallocate() }
+
+            var output = Data()
+            output.reserveCapacity(min(limit, ZipArchive.maxEntrySize))
+            try input.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { throw ZipError.corrupt }
+                stream.pointee.src_ptr = base
+                stream.pointee.src_size = raw.count
+                while true {
+                    stream.pointee.dst_ptr = buffer
+                    stream.pointee.dst_size = bufferSize
+                    let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                    let produced = bufferSize - stream.pointee.dst_size
+                    if produced > 0 {
+                        guard output.count + produced <= limit else { throw ZipError.tooLarge }
+                        output.append(buffer, count: produced)
+                    }
+                    if status == COMPRESSION_STATUS_END { return }
+                    guard status == COMPRESSION_STATUS_OK, produced > 0 || stream.pointee.src_size > 0 else {
+                        throw ZipError.corrupt
+                    }
+                }
+            }
+            return output
         }
 
         private func parseCentralDirectory() throws {
@@ -90,27 +159,39 @@ nonisolated enum ZipArchive {
                 i -= 1
             }
             guard eocd >= 0 else { throw ZipError.notAZip }
+            if eocd >= 20, u32(eocd - 20) == 0x0706_4b50 { throw ZipError.zip64 }
             let entryCount = Int(u16(eocd + 10))
-            var offset = Int(u32(eocd + 16))
+            let directoryOffset = u32(eocd + 16)
+            if entryCount == 0xFFFF || directoryOffset == 0xFFFF_FFFF { throw ZipError.zip64 }
+            var offset = Int(directoryOffset)
             for _ in 0..<entryCount {
                 guard offset >= 0, offset + 46 <= data.count, u32(offset) == 0x0201_4b50 else { throw ZipError.corrupt }
+                let flags = Int(u16(offset + 8))
                 let method = Int(u16(offset + 10))
-                let compressed = Int(u32(offset + 20))
-                let uncompressed = Int(u32(offset + 24))
+                let crc = u32(offset + 16)
+                let compressed = u32(offset + 20)
+                let uncompressed = u32(offset + 24)
                 let nameLen = Int(u16(offset + 28))
                 let extraLen = Int(u16(offset + 30))
                 let commentLen = Int(u16(offset + 32))
-                let localOffset = Int(u32(offset + 42))
+                let localOffset = u32(offset + 42)
+                if compressed == 0xFFFF_FFFF || uncompressed == 0xFFFF_FFFF || localOffset == 0xFFFF_FFFF {
+                    throw ZipError.zip64
+                }
                 guard offset + 46 + nameLen + extraLen + commentLen <= data.count else { throw ZipError.corrupt }
                 let nameData = data.subdata(in: (offset + 46)..<(offset + 46 + nameLen))
                 let name = String(data: nameData, encoding: .utf8) ?? String(decoding: nameData, as: UTF8.self)
-                entries[name] = Entry(
-                    name: name,
-                    method: method,
-                    compressedSize: compressed,
-                    uncompressedSize: uncompressed,
-                    localHeaderOffset: localOffset
-                )
+                if entries[name] == nil {
+                    entries[name] = Entry(
+                        name: name,
+                        method: method,
+                        flags: flags,
+                        crc32: crc,
+                        compressedSize: Int(compressed),
+                        uncompressedSize: Int(uncompressed),
+                        localHeaderOffset: Int(localOffset)
+                    )
+                }
                 offset += 46 + nameLen + extraLen + commentLen
             }
         }
@@ -126,7 +207,7 @@ nonisolated enum ZipArchive {
 
     // MARK: - Writing
 
-    final class Writer {
+    nonisolated final class Writer {
         private var body = Data()
         private var central = Data()
         private var count = 0
@@ -208,7 +289,7 @@ nonisolated enum ZipArchive {
 
     // MARK: - CRC-32
 
-    enum CRC32 {
+    nonisolated enum CRC32 {
         private static let table: [UInt32] = (0..<256).map { i -> UInt32 in
             var c = UInt32(i)
             for _ in 0..<8 {

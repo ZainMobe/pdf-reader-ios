@@ -53,16 +53,18 @@ nonisolated enum ImagesToPDF {
         var autoRotatePages = true
     }
 
-    enum ConversionError: LocalizedError {
+    nonisolated enum ConversionError: LocalizedError {
         case noImages
         case unreadable(String)
         case writeFailed
+        case pageUnreadable(Int)
 
         var errorDescription: String? {
             switch self {
             case .noImages: "No images to convert."
             case .unreadable(let name): "\(name) couldn't be read as an image."
             case .writeFailed: "Couldn't write the PDF."
+            case .pageUnreadable(let number): String(localized: "Page \(number) couldn't be read. Remove it and try again. No PDF was saved.")
             }
         }
     }
@@ -108,12 +110,7 @@ nonisolated enum ImagesToPDF {
                         // Re-encode as JPEG so PDFKit embeds a DCT stream rather
                         // than raw RGBA; this is the difference between a 2 MB
                         // and a 40 MB PDF for a photo.
-                        if let jpeg = image.jpegData(compressionQuality: options.jpegQuality),
-                           let compact = UIImage(data: jpeg) {
-                            compact.draw(in: drawRect)
-                        } else {
-                            image.draw(in: drawRect)
-                        }
+                        drawCompressed(image, in: drawRect, quality: options.jpegQuality)
                         pagesWritten += 1
                     }
                 }
@@ -150,12 +147,7 @@ nonisolated enum ImagesToPDF {
                         let image = capped(original)
                         let (pageRect, drawRect) = layout(for: image.size, options: options)
                         ctx.beginPage(withBounds: pageRect, pageInfo: [:])
-                        if let jpeg = image.jpegData(compressionQuality: options.jpegQuality),
-                           let compact = UIImage(data: jpeg) {
-                            compact.draw(in: drawRect)
-                        } else {
-                            image.draw(in: drawRect)
-                        }
+                        drawCompressed(image, in: drawRect, quality: options.jpegQuality)
                         pagesWritten += 1
                     }
                 }
@@ -171,7 +163,7 @@ nonisolated enum ImagesToPDF {
 
     /// One source page: a file on disk plus a rotation in quarter turns
     /// (clockwise) and optional OCR boxes for an invisible text layer.
-    struct Page {
+    nonisolated struct Page {
         var url: URL
         var quarterTurns: Int = 0
         var ocrBoxes: [OCRPipeline.RecognizedTextBox]? = nil
@@ -192,33 +184,47 @@ nonisolated enum ImagesToPDF {
             bounds: CGRect(origin: .zero, size: options.pageSize.portraitSize ?? CGSize(width: 612, height: 792))
         )
         var pagesWritten = 0
+        var unreadablePage: Int?
+        var cancelled = false
         do {
             try renderer.writePDF(to: outputURL) { ctx in
-                for page in pages {
-                    autoreleasepool {
-                        guard var image = downsampledImage(at: page.url) else { return }
+                for (index, page) in pages.enumerated() {
+                    if Task.isCancelled {
+                        cancelled = true
+                        break
+                    }
+                    let drawn = autoreleasepool { () -> Bool in
+                        guard var image = downsampledImage(at: page.url) else { return false }
                         if page.quarterTurns % 4 != 0 {
                             image = rotated(image, quarterTurns: page.quarterTurns)
                         }
                         let (pageRect, drawRect) = layout(for: image.size, options: options)
                         ctx.beginPage(withBounds: pageRect, pageInfo: [:])
-                        if let jpeg = image.jpegData(compressionQuality: options.jpegQuality),
-                           let compact = UIImage(data: jpeg) {
-                            compact.draw(in: drawRect)
-                        } else {
-                            image.draw(in: drawRect)
-                        }
+                        drawCompressed(image, in: drawRect, quality: options.jpegQuality)
                         if let boxes = page.ocrBoxes, !boxes.isEmpty {
                             drawInvisibleText(boxes, in: drawRect)
                         }
                         pagesWritten += 1
                         progress?(pagesWritten)
+                        return true
+                    }
+                    if !drawn {
+                        unreadablePage = index + 1
+                        break
                     }
                 }
             }
         } catch {
             try? FileManager.default.removeItem(at: outputURL)
             throw ConversionError.writeFailed
+        }
+        if cancelled {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CancellationError()
+        }
+        if let unreadablePage {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw ConversionError.pageUnreadable(unreadablePage)
         }
         if pagesWritten == 0 {
             try? FileManager.default.removeItem(at: outputURL)
@@ -245,6 +251,7 @@ nonisolated enum ImagesToPDF {
         let size = swap ? CGSize(width: image.size.height, height: image.size.width) : image.size
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = image.scale
+        format.opaque = !hasAlpha(image)
         return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             let c = ctx.cgContext
             c.translateBy(x: size.width / 2, y: size.height / 2)
@@ -289,6 +296,35 @@ nonisolated enum ImagesToPDF {
             context.scaleBy(x: sx, y: 1)
             attributed.draw(at: .zero)
             context.restoreGState()
+        }
+    }
+
+    nonisolated static func drawCompressed(_ image: UIImage, in rect: CGRect, quality: CGFloat) {
+        let opaque = hasAlpha(image) ? flattenedOntoWhite(image) : image
+        if let jpeg = opaque.jpegData(compressionQuality: quality),
+           let compact = UIImage(data: jpeg) {
+            compact.draw(in: rect)
+        } else {
+            opaque.draw(in: rect)
+        }
+    }
+
+    nonisolated static func hasAlpha(_ image: UIImage) -> Bool {
+        guard let alpha = image.cgImage?.alphaInfo else { return false }
+        switch alpha {
+        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: return true
+        default: return false
+        }
+    }
+
+    nonisolated static func flattenedOntoWhite(_ image: UIImage) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = image.scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: image.size))
+            image.draw(in: CGRect(origin: .zero, size: image.size))
         }
     }
 

@@ -76,6 +76,7 @@ final class IncomingFileRouter {
     /// that can fire in the same run-loop turn; without this guard the same
     /// batch is imported twice before the first import removes it.
     private var importingBatchIDs = Set<String>()
+    private var isObservingSharedInbox = false
 
     private init() {}
 
@@ -88,6 +89,19 @@ final class IncomingFileRouter {
             deferredURLs = []
             handle(urls: urls, source: .openIn)
         }
+    }
+
+    func startObservingSharedInbox() {
+        guard !isObservingSharedInbox else { return }
+        isObservingSharedInbox = true
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            sharedInboxDidCommit,
+            SharedInbox.didCommitNotification as CFString,
+            nil,
+            .deliverImmediately
+        )
     }
 
     // MARK: - Public entry points
@@ -117,33 +131,130 @@ final class IncomingFileRouter {
         guard !fileURLs.isEmpty else { return }
 
         if stageSynchronously {
-            let staged = fileURLs.compactMap { try? Self.stage($0) }
-            guard !staged.isEmpty else {
-                AppAnalytics.log(.importFailed, [.source: source.rawValue, .count: fileURLs.count, .errorType: "unreadable"])
-                show(.error("Couldn't read the dropped files."))
-                return
+            Task {
+                let staged = await Task.detached(priority: .userInitiated) {
+                    fileURLs.compactMap { try? Self.stage($0) }
+                }.value
+                guard !staged.isEmpty else {
+                    AppAnalytics.log(.importFailed, [.source: source.rawValue, .count: fileURLs.count, .errorType: "unreadable"])
+                    show(.error(String(localized: "Couldn't read the dropped files.")))
+                    return
+                }
+                await importStaged(staged, container: container, folder: folder, source: source)
             }
-            Task { await importStaged(staged, container: container, folder: folder, source: source) }
         } else {
             Task {
                 var staged: [StagedFile] = []
                 var failures = 0
+                var unsupported = 0
                 for url in fileURLs {
                     do {
                         staged.append(try await Self.stageCoordinated(url))
+                    } catch StagingError.unsupportedType {
+                        failures += 1
+                        unsupported += 1
                     } catch {
                         failures += 1
                     }
                 }
                 if staged.isEmpty {
-                    AppAnalytics.log(.importFailed, [.source: source.rawValue, .count: fileURLs.count, .errorType: "unreadable"])
-                    show(.error(failures == 1
-                        ? "Couldn't read that file. It may not have finished downloading."
-                        : "Couldn't read those files."))
+                    AppAnalytics.log(.importFailed, [.source: source.rawValue, .count: fileURLs.count, .errorType: unsupported == failures ? "unsupported" : "unreadable"])
+                    if unsupported == failures {
+                        show(.error(String(localized: "Only PDFs and images can be added.")))
+                    } else {
+                        show(.error(failures == 1
+                            ? "Couldn't read that file. It may not have finished downloading."
+                            : "Couldn't read those files."))
+                    }
                     return
                 }
                 await importStaged(staged, container: container, folder: folder, source: source)
             }
+        }
+    }
+
+    @discardableResult
+    func handle(providers: [NSItemProvider], folder: Folder? = nil) -> Bool {
+        let accepted = providers.filter { provider in
+            provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !accepted.isEmpty else {
+            show(.error(String(localized: "Only PDFs and images can be added.")))
+            return false
+        }
+        inFlightCount += accepted.count
+        Task {
+            var urls: [URL] = []
+            for provider in accepted {
+                if let url = await Self.copyDroppedItem(from: provider) {
+                    urls.append(url)
+                }
+            }
+            inFlightCount = max(0, inFlightCount - accepted.count)
+            guard !urls.isEmpty else {
+                AppAnalytics.log(.importFailed, [.source: AnalyticsSource.dragDrop.rawValue, .count: accepted.count, .errorType: "unreadable"])
+                show(.error(String(localized: "Couldn't read the dropped files.")))
+                return
+            }
+            handle(urls: urls, folder: folder, source: .dragDrop)
+        }
+        return true
+    }
+
+    nonisolated private static var dropStagingDirectory: URL {
+        FileManager.default.temporaryDirectory.appending(path: "DroppedFiles", directoryHint: .isDirectory)
+    }
+
+    nonisolated private static func copyDroppedItem(from provider: NSItemProvider) async -> URL? {
+        let suggestedName = provider.suggestedName
+        let typeIdentifier: String?
+        if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+            typeIdentifier = UTType.pdf.identifier
+        } else {
+            typeIdentifier = provider.registeredTypeIdentifiers.first { identifier in
+                UTType(identifier)?.conforms(to: .image) == true
+            }
+        }
+        if let typeIdentifier {
+            return await withCheckedContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                    continuation.resume(returning: url.flatMap { copyToDropStaging($0, suggestedName: suggestedName) })
+                }
+            }
+        }
+        guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return nil }
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                continuation.resume(returning: url.flatMap { copyToDropStaging($0, suggestedName: nil) })
+            }
+        }
+    }
+
+    nonisolated private static func copyToDropStaging(_ url: URL, suggestedName: String?) -> URL? {
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+        let folder = dropStagingDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        var name = url.lastPathComponent
+        if let suggestedName, !suggestedName.isEmpty, !suggestedName.contains("/") {
+            let ext = url.pathExtension
+            name = ext.isEmpty || suggestedName.lowercased().hasSuffix("." + ext.lowercased())
+                ? suggestedName
+                : suggestedName + "." + ext
+        }
+        let destination = folder.appending(path: name)
+        do {
+            try FileManager.default.copyItem(at: url, to: destination)
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
         }
     }
 
@@ -249,6 +360,8 @@ final class IncomingFileRouter {
         }
         if isInAppInbox(url) {
             try? FileManager.default.removeItem(at: url)
+        } else if isDropStagingCopy(url) {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         }
         return StagedFile(
             url: destination,
@@ -261,6 +374,8 @@ final class IncomingFileRouter {
     /// iCloud Drive placeholders download before we copy them.
     nonisolated private static func stageCoordinated(_ url: URL) async throws -> StagedFile {
         try await Task.detached(priority: .userInitiated) {
+            let didStart = url.startAccessingSecurityScopedResource()
+            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
             var coordinationError: NSError?
             var result: Result<StagedFile, Error> = .failure(StagingError.unreadable)
             NSFileCoordinator().coordinate(
@@ -276,7 +391,29 @@ final class IncomingFileRouter {
     }
 
     nonisolated private static func isInAppInbox(_ url: URL) -> Bool {
-        url.standardizedFileURL.path.contains("/Documents/Inbox/")
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return false
+        }
+        let inbox = documents
+            .appending(path: "Inbox", directoryHint: .isDirectory)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let parent = url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent()
+        return normalizedPath(parent) == normalizedPath(inbox)
+    }
+
+    nonisolated private static func isDropStagingCopy(_ url: URL) -> Bool {
+        let staging = dropStagingDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        let grandparent = url.standardizedFileURL.resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return normalizedPath(grandparent) == normalizedPath(staging)
+    }
+
+    nonisolated private static func normalizedPath(_ url: URL) -> String {
+        var path = url.path
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
     }
 
     // MARK: - Import
@@ -284,10 +421,12 @@ final class IncomingFileRouter {
     private func importStaged(_ files: [StagedFile], container: ModelContainer, folder: Folder?, source: AnalyticsSource) async {
         inFlightCount += files.count
         defer { inFlightCount = max(0, inFlightCount - files.count) }
+        await DocumentStorage.bootstrapStorage()
 
         let context = container.mainContext
         var imported: [Document] = []
         var reopened: Document?
+        var duplicateCount = 0
         var errors: [String] = []
 
         // PDFs one by one.
@@ -295,6 +434,7 @@ final class IncomingFileRouter {
             do {
                 if let dup = await DocumentStorage.existingDuplicate(of: file.url, in: context) {
                     reopened = dup
+                    duplicateCount += 1
                     try? FileManager.default.removeItem(at: file.url)
                     continue
                 }
@@ -345,16 +485,18 @@ final class IncomingFileRouter {
             duplicate: reopened != nil,
             failed: errors.count
         )
-        report(imported: imported, reopened: reopened, errors: errors, source: nil)
+        report(imported: imported, reopened: reopened, duplicateCount: duplicateCount, errors: errors, source: nil)
     }
 
     private func importBatches(
         _ batches: [(manifest: SharedInbox.Manifest, url: URL)],
         container: ModelContainer
     ) async {
+        await DocumentStorage.bootstrapStorage()
         let context = container.mainContext
         var imported: [Document] = []
         var reopened: Document?
+        var duplicateCount = 0
         var errors: [String] = []
         var sourceApp: String?
         var pdfCount = 0
@@ -376,6 +518,7 @@ final class IncomingFileRouter {
                     do {
                         if let dup = await DocumentStorage.existingDuplicate(of: itemURL, in: context) {
                             reopened = dup
+                            duplicateCount += 1
                             continue
                         }
                         guard PDFDocument(url: itemURL) != nil else {
@@ -438,7 +581,7 @@ final class IncomingFileRouter {
             duplicate: reopened != nil,
             failed: errors.count
         )
-        report(imported: imported, reopened: reopened, errors: errors, source: sourceApp)
+        report(imported: imported, reopened: reopened, duplicateCount: duplicateCount, errors: errors, source: sourceApp)
     }
 
     private func convertAndAdopt(imageURLs: [URL], title: String, context: ModelContext) async throws -> Document {
@@ -485,12 +628,15 @@ final class IncomingFileRouter {
         }
     }
 
-    private func report(imported: [Document], reopened: Document?, errors: [String], source: String?) {
+    private func report(imported: [Document], reopened: Document?, duplicateCount: Int, errors: [String], source: String?) {
         if imported.isEmpty, let reopened {
             Haptics.selection()
+            let subtitle = errors.isEmpty
+                ? reopened.title
+                : String(localized: "\(duplicateCount) already in your library, \(errors.count) couldn't be read")
             show(Banner(
                 title: "Already in your library",
-                subtitle: reopened.title,
+                subtitle: subtitle,
                 systemImage: "doc.on.doc",
                 documentID: reopened.id
             ))
@@ -506,6 +652,7 @@ final class IncomingFileRouter {
         Haptics.success()
         let subtitleParts: [String] = [
             source.map { "From \($0)" },
+            duplicateCount == 0 ? nil : String(localized: "\(duplicateCount) already in your library"),
             errors.isEmpty ? nil : (errors.count == 1 ? "1 file skipped" : "\(errors.count) files skipped"),
         ].compactMap { $0 }
 
@@ -592,3 +739,14 @@ extension IncomingFileRouter.Banner {
     }
 }
 
+nonisolated private func sharedInboxDidCommit(
+    _ center: CFNotificationCenter?,
+    _ observer: UnsafeMutableRawPointer?,
+    _ name: CFNotificationName?,
+    _ object: UnsafeRawPointer?,
+    _ userInfo: CFDictionary?
+) {
+    Task { @MainActor in
+        IncomingFileRouter.shared.sweepSharedInbox()
+    }
+}

@@ -6,6 +6,7 @@ struct ChatSheet: View {
     let document: Document
     @State private var chat: DocumentChat?
     @State private var checkedContent = false
+    @State private var isLocked = false
     @State private var inputText = ""
     @State private var showingClearConfirm = false
     @Environment(\.dismiss) private var dismiss
@@ -65,11 +66,12 @@ struct ChatSheet: View {
                     // Extract off the main thread so the sheet doesn't freeze
                     // mid-presentation on long documents.
                     let url = document.fileURL
-                    let fallback = document.ocrText
-                    let text = await Task.detached(priority: .userInitiated) {
-                        DocumentChat.extractText(at: url, fallback: fallback)
+                    let fallback = document.ocrText ?? LockedTextStore.text(for: url)
+                    let loaded = await Task.detached(priority: .userInitiated) {
+                        DocumentText.load(at: url, fallback: fallback)
                     }.value
-                    chat = DocumentChat(document: document, documentText: text)
+                    isLocked = loaded.locked
+                    chat = DocumentChat(document: document, documentText: loaded.text)
                     checkedContent = true
                 }
             }
@@ -148,6 +150,12 @@ struct ChatSheet: View {
         if !checkedContent {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isLocked {
+            ContentUnavailableView(
+                "Password Protected",
+                systemImage: "lock.doc",
+                description: Text(DocumentText.lockedMessage)
+            )
         } else if chat == nil {
             ContentUnavailableView(
                 "No Text to Chat With",
@@ -369,12 +377,14 @@ struct ChatSheet: View {
         inputText = ""
         Haptics.success()
         let url = document.fileURL
-        let fallback = document.ocrText
+        let fallback = document.ocrText ?? LockedTextStore.text(for: url)
+        let recorded = chat?.hasRecordedUse ?? false
         Task {
-            let text = await Task.detached(priority: .userInitiated) {
-                DocumentChat.extractText(at: url, fallback: fallback)
+            let loaded = await Task.detached(priority: .userInitiated) {
+                DocumentText.load(at: url, fallback: fallback)
             }.value
-            chat = DocumentChat(document: document, documentText: text)
+            isLocked = loaded.locked
+            chat = DocumentChat(document: document, documentText: loaded.text, useAlreadyRecorded: recorded)
         }
     }
 }
@@ -460,6 +470,12 @@ private struct ChatBubble: View {
     private var assistantContent: some View {
         VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
             bubbleBody
+            if !message.isStreaming && message.coversPartOfDocument {
+                Text("Answer based on part of the document")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, DesignSystem.Spacing.xs)
+            }
             if !message.isStreaming && !message.text.isEmpty {
                 copyButton
                     .padding(.leading, DesignSystem.Spacing.xs)
@@ -509,13 +525,7 @@ private struct ChatBubble: View {
     }
 
     private var renderedMarkdown: AttributedString {
-        if let attr = try? AttributedString(
-            markdown: message.text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return attr
-        }
-        return AttributedString(message.text)
+        MarkdownText.inline(message.text)
     }
 }
 

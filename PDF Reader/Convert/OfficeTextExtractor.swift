@@ -8,12 +8,12 @@ import UIKit
 /// Output is an attributed string with light structure (headings, table
 /// rows, slide titles) so the rendered PDF looks intentional rather than
 /// like a dump of plain text.
-enum OfficeTextExtractor {
-    enum Kind {
+nonisolated enum OfficeTextExtractor {
+    nonisolated enum Kind {
         case word, excel, powerpoint
     }
 
-    enum ExtractError: LocalizedError {
+    nonisolated enum ExtractError: LocalizedError {
         case notOffice
         case noText
 
@@ -99,64 +99,157 @@ enum OfficeTextExtractor {
     /// SAX collector for `w:p` paragraphs: concatenates `w:t` runs, maps
     /// `w:tab` and `w:br` to tab / newline, keeps the paragraph style name,
     /// and flattens tables into tab-separated rows.
-    private final class WordCollector: NSObject, XMLParserDelegate {
-        struct Para { var text: String; var style: String }
+    private nonisolated final class WordCollector: NSObject, XMLParserDelegate {
+        nonisolated struct Para { var text: String; var style: String; var inCell: Bool }
+        nonisolated struct RowState { var cells: [String] = []; var cell: String? }
+        nonisolated enum Container { case cell, textBox }
+
         var paragraphs: [Para] = []
-        private var current: Para?
+        private var stack: [Para] = []
+        private var containers: [Container] = []
+        private var rows: [RowState] = []
         private var inText = false
-        private var inTable = 0
-        private var rowText = ""
-        private var inRow = false
+        private var runDepth = 0
+        private var depth = 0
+        private var alternateChoiceSeen: [Bool] = []
+        private var skipUntilDepth: Int?
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            depth += 1
+            if skipUntilDepth != nil { return }
             switch name {
+            case "mc:AlternateContent":
+                alternateChoiceSeen.append(false)
+            case "mc:Fallback":
+                if alternateChoiceSeen.last == true { skipUntilDepth = depth }
             case "w:p":
-                if !inRow { current = Para(text: "", style: "") }
+                stack.append(Para(text: "", style: "", inCell: containers.last == .cell))
             case "w:pStyle":
-                if !inRow, let val = attributes["w:val"] { current?.style = val }
+                if let val = attributes["w:val"], let last = stack.indices.last, !stack[last].inCell {
+                    stack[last].style = val
+                }
+            case "w:r":
+                runDepth += 1
             case "w:t":
                 inText = true
             case "w:tab":
-                if inRow { rowText += "\t" } else { current?.text += "\t" }
+                if runDepth > 0 { append("\t") }
             case "w:br", "w:cr":
-                if inRow { rowText += " " } else { current?.text += "\n" }
-            case "w:tbl":
-                inTable += 1
+                if runDepth > 0 { append(stack.last?.inCell == true ? " " : "\n") }
             case "w:tr":
-                inRow = true
-                rowText = ""
+                rows.append(RowState())
             case "w:tc":
-                if !rowText.isEmpty { rowText += "\t" }
-            case "w:drawing", "w:pict":
-                if !inRow { current?.text += "[Image] " }
+                containers.append(.cell)
+                if let last = rows.indices.last { rows[last].cell = "" }
+            case "w:txbxContent":
+                containers.append(.textBox)
+            case "pic:pic", "v:imagedata":
+                append("[Image] ")
             default:
                 break
             }
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            guard inText else { return }
-            if inRow { rowText += string } else { current?.text += string }
+            guard skipUntilDepth == nil, inText else { return }
+            append(string)
         }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            defer { depth -= 1 }
+            if let skip = skipUntilDepth {
+                if depth == skip { skipUntilDepth = nil }
+                return
+            }
             switch name {
+            case "mc:AlternateContent":
+                if !alternateChoiceSeen.isEmpty { alternateChoiceSeen.removeLast() }
+            case "mc:Choice":
+                if let last = alternateChoiceSeen.indices.last { alternateChoiceSeen[last] = true }
+            case "w:r":
+                runDepth = max(0, runDepth - 1)
             case "w:t":
                 inText = false
             case "w:p":
-                if !inRow, let p = current {
+                guard let p = stack.popLast() else { break }
+                if p.inCell, let last = rows.indices.last, let cell = rows[last].cell {
+                    let text = p.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty { rows[last].cell = cell.isEmpty ? text : cell + " " + text }
+                } else {
                     paragraphs.append(p)
-                    current = nil
                 }
+            case "w:tc":
+                if containers.last == .cell { containers.removeLast() }
+                if let last = rows.indices.last {
+                    rows[last].cells.append(rows[last].cell ?? "")
+                    rows[last].cell = nil
+                }
+            case "w:txbxContent":
+                if containers.last == .textBox { containers.removeLast() }
             case "w:tr":
-                inRow = false
-                paragraphs.append(Para(text: rowText, style: "TableRow"))
+                guard let row = rows.popLast() else { break }
+                var cells = row.cells
+                while cells.last?.isEmpty == true { cells.removeLast() }
+                let line = cells.joined(separator: "\t")
+                if let outer = rows.indices.last, let cell = rows[outer].cell {
+                    if !line.isEmpty { rows[outer].cell = cell.isEmpty ? line : cell + " " + line }
+                } else if !line.isEmpty {
+                    paragraphs.append(Para(text: line, style: "TableRow", inCell: false))
+                }
             case "w:tbl":
-                inTable = max(0, inTable - 1)
-                paragraphs.append(Para(text: "", style: ""))
+                if rows.isEmpty { paragraphs.append(Para(text: "", style: "", inCell: false)) }
             default:
                 break
             }
+        }
+
+        private func append(_ string: String) {
+            guard let last = stack.indices.last else { return }
+            stack[last].text += string
+        }
+    }
+
+    private static func localName(_ name: String) -> String {
+        guard let colon = name.lastIndex(of: ":") else { return name }
+        return String(name[name.index(after: colon)...])
+    }
+
+    private static func relationshipID(in attributes: [String: String]) -> String? {
+        attributes.first { $0.key != "id" && localName($0.key) == "id" }?.value
+    }
+
+    private static func relationships(_ zip: ZipArchive.Reader, at path: String, base: String) throws -> [String: String] {
+        guard let xml = try zip.read(path) else { return [:] }
+        let c = RelationshipsCollector()
+        let p = XMLParser(data: xml)
+        p.delegate = c
+        p.parse()
+        var resolved: [String: String] = [:]
+        for (id, target) in c.targets {
+            resolved[id] = resolve(target, base: base)
+        }
+        return resolved
+    }
+
+    private static func resolve(_ target: String, base: String) -> String {
+        var parts: [Substring] = target.hasPrefix("/") ? [] : base.split(separator: "/")
+        for piece in target.split(separator: "/") {
+            switch piece {
+            case ".": continue
+            case "..": if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(piece)
+            }
+        }
+        return parts.joined(separator: "/")
+    }
+
+    private nonisolated final class RelationshipsCollector: NSObject, XMLParserDelegate {
+        var targets: [String: String] = [:]
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            guard OfficeTextExtractor.localName(name) == "Relationship",
+                  let id = attributes["Id"], let target = attributes["Target"],
+                  attributes["TargetMode"] != "External" else { return }
+            targets[id] = target
         }
     }
 
@@ -171,29 +264,49 @@ enum OfficeTextExtractor {
             p.parse()
             shared = c.strings
         }
+        let styles = StylesCollector()
+        if let xml = try zip.read("xl/styles.xml") {
+            let p = XMLParser(data: xml)
+            p.delegate = styles
+            p.parse()
+        }
         // Sheet names from workbook.xml, in order; fall back to file order.
         var sheetNames: [String] = []
+        var orderedFiles: [String] = []
+        var uses1904 = false
         if let wb = try zip.read("xl/workbook.xml") {
             let c = WorkbookCollector()
             let p = XMLParser(data: wb)
             p.delegate = c
             p.parse()
-            sheetNames = c.names
+            uses1904 = c.uses1904
+            let rels = try relationships(zip, at: "xl/_rels/workbook.xml.rels", base: "xl")
+            let mapped = c.sheets.compactMap { sheet -> (String, String)? in
+                guard let id = sheet.relationshipID, let file = rels[id], zip.contains(file) else { return nil }
+                return (sheet.name, file)
+            }
+            if !mapped.isEmpty, mapped.count == c.sheets.count {
+                sheetNames = mapped.map { $0.0 }
+                orderedFiles = mapped.map { $0.1 }
+            } else {
+                sheetNames = c.sheets.map(\.name)
+            }
         }
-        let sheetFiles = zip.names
+        let sheetFiles = !orderedFiles.isEmpty ? orderedFiles : zip.names
             .filter { $0.hasPrefix("xl/worksheets/sheet") && $0.hasSuffix(".xml") }
             .sorted { sheetNumber($0) < sheetNumber($1) }
         guard !sheetFiles.isEmpty else { throw ExtractError.notOffice }
 
+        let dateStyles = styles.dateStyleIndices()
         let out = NSMutableAttributedString()
         for (index, file) in sheetFiles.enumerated() {
             guard let xml = try zip.read(file) else { continue }
-            let c = SheetCollector(shared: shared)
+            let c = SheetCollector(shared: shared, dateStyles: dateStyles, uses1904: uses1904)
             let p = XMLParser(data: xml)
             p.delegate = c
             p.parse()
             guard !c.rows.isEmpty else { continue }
-            if index > 0 { out.append(pageBreak()) }
+            if out.length > 0 { out.append(pageBreak()) }
             let name = index < sheetNames.count ? sheetNames[index] : "Sheet \(index + 1)"
             out.append(paragraph(name, font: headingFont, spacingAfter: 8))
             for row in c.rows {
@@ -207,67 +320,187 @@ enum OfficeTextExtractor {
         Int(name.replacingOccurrences(of: "xl/worksheets/sheet", with: "").replacingOccurrences(of: ".xml", with: "")) ?? 0
     }
 
-    private final class SharedStringsCollector: NSObject, XMLParserDelegate {
+    private nonisolated final class SharedStringsCollector: NSObject, XMLParserDelegate {
         var strings: [String] = []
         private var current = ""
         private var inT = false
         private var inSI = false
+        private var inPhonetic = false
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-            if name == "si" { inSI = true; current = "" }
-            if name == "t" { inT = true }
+            switch OfficeTextExtractor.localName(name) {
+            case "si": inSI = true; current = ""
+            case "t": inT = !inPhonetic
+            case "rPh": inPhonetic = true
+            default: break
+            }
         }
         func parser(_ parser: XMLParser, foundCharacters string: String) { if inT { current += string } }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            if name == "t" { inT = false }
-            if name == "si" { strings.append(current); inSI = false }
+            switch OfficeTextExtractor.localName(name) {
+            case "t": inT = false
+            case "rPh": inPhonetic = false
+            case "si": strings.append(current); inSI = false
+            default: break
+            }
         }
     }
 
-    private final class WorkbookCollector: NSObject, XMLParserDelegate {
-        var names: [String] = []
+    private nonisolated final class WorkbookCollector: NSObject, XMLParserDelegate {
+        nonisolated struct Sheet { var name: String; var relationshipID: String? }
+        var sheets: [Sheet] = []
+        var uses1904 = false
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-            if name == "sheet", let n = attributes["name"] { names.append(n) }
+            switch OfficeTextExtractor.localName(name) {
+            case "sheet":
+                if let n = attributes["name"] {
+                    sheets.append(Sheet(name: n, relationshipID: OfficeTextExtractor.relationshipID(in: attributes)))
+                }
+            case "workbookPr":
+                let value = attributes["date1904"]?.lowercased()
+                uses1904 = value == "1" || value == "true"
+            default:
+                break
+            }
         }
     }
 
-    private final class SheetCollector: NSObject, XMLParserDelegate {
+    private nonisolated final class StylesCollector: NSObject, XMLParserDelegate {
+        nonisolated enum DateKind { case date, time, dateTime }
+        private var customFormats: [Int: String] = [:]
+        private var cellFormatIDs: [Int] = []
+        private var inCellXfs = false
+
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            switch OfficeTextExtractor.localName(name) {
+            case "numFmt":
+                if let id = attributes["numFmtId"].flatMap(Int.init), let code = attributes["formatCode"] {
+                    customFormats[id] = code
+                }
+            case "cellXfs":
+                inCellXfs = true
+            case "xf":
+                if inCellXfs { cellFormatIDs.append(attributes["numFmtId"].flatMap(Int.init) ?? 0) }
+            default:
+                break
+            }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            if OfficeTextExtractor.localName(name) == "cellXfs" { inCellXfs = false }
+        }
+
+        func dateStyleIndices() -> [Int: DateKind] {
+            var result: [Int: DateKind] = [:]
+            for (index, id) in cellFormatIDs.enumerated() {
+                if let kind = kind(forFormat: id) { result[index] = kind }
+            }
+            return result
+        }
+
+        private func kind(forFormat id: Int) -> DateKind? {
+            switch id {
+            case 14...17: return .date
+            case 18...21, 45...47: return .time
+            case 22: return .dateTime
+            default: break
+            }
+            guard let code = customFormats[id] else { return nil }
+            var cleaned = ""
+            var inQuote = false
+            var inBracket = false
+            var escaped = false
+            for ch in code.lowercased() {
+                if escaped { escaped = false; continue }
+                switch ch {
+                case "\\": escaped = true
+                case "\"": inQuote.toggle()
+                case "[": if !inQuote { inBracket = true }
+                case "]": if !inQuote { inBracket = false }
+                default: if !inQuote && !inBracket { cleaned.append(ch) }
+                }
+            }
+            if let semicolon = cleaned.firstIndex(of: ";") { cleaned = String(cleaned[..<semicolon]) }
+            let hasDate = cleaned.contains("y") || cleaned.contains("d")
+            let hasTime = cleaned.contains("h") || cleaned.contains("s")
+            let hasMonth = cleaned.contains("m")
+            if hasDate { return hasTime ? .dateTime : .date }
+            if hasTime { return .time }
+            return hasMonth ? .date : nil
+        }
+    }
+
+    private nonisolated final class SheetCollector: NSObject, XMLParserDelegate {
         let shared: [String]
+        let dateStyles: [Int: StylesCollector.DateKind]
+        let uses1904: Bool
         var rows: [[String]] = []
         private var row: [String] = []
         private var cellType = ""
+        private var cellColumn: Int?
+        private var cellStyle: Int?
         private var value = ""
+        private var formula = ""
         private var inV = false
+        private var inF = false
         private var inIS = false
         private var inlineText = ""
-        init(shared: [String]) { self.shared = shared }
+        private lazy var dateFormatter: DateFormatter = {
+            let f = DateFormatter()
+            f.timeZone = TimeZone(identifier: "UTC")
+            return f
+        }()
+
+        init(shared: [String], dateStyles: [Int: StylesCollector.DateKind], uses1904: Bool) {
+            self.shared = shared
+            self.dateStyles = dateStyles
+            self.uses1904 = uses1904
+        }
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-            switch name {
+            switch OfficeTextExtractor.localName(name) {
             case "row": row = []
-            case "c": cellType = attributes["t"] ?? ""; value = ""; inlineText = ""
+            case "c":
+                cellType = attributes["t"] ?? ""
+                cellColumn = attributes["r"].flatMap(Self.columnIndex)
+                cellStyle = attributes["s"].flatMap(Int.init)
+                value = ""
+                formula = ""
+                inlineText = ""
             case "v": inV = true
+            case "f": inF = true
             case "is": inIS = true
             case "t": if inIS { inV = true }
             default: break
             }
         }
         func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if inF { formula += string; return }
             if inV { if inIS { inlineText += string } else { value += string } }
         }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            switch name {
+            switch OfficeTextExtractor.localName(name) {
             case "v": inV = false
+            case "f": inF = false
             case "t": if inIS { inV = false }
             case "is": inIS = false
             case "c":
-                let text: String
+                var text: String
                 switch cellType {
                 case "s": text = Int(value).flatMap { $0 >= 0 && $0 < shared.count ? shared[$0] : nil } ?? ""
                 case "inlineStr": text = inlineText
-                case "b": text = value == "1" ? "TRUE" : "FALSE"
-                default: text = value
+                case "b": text = value.isEmpty ? "" : (value == "1" ? "TRUE" : "FALSE")
+                case "str", "e": text = value
+                default: text = formattedNumber(value)
                 }
-                row.append(text)
+                if text.isEmpty, cellType != "inlineStr", !formula.isEmpty {
+                    text = "=" + formula
+                }
+                if let column = cellColumn, column >= row.count {
+                    while row.count < column { row.append("") }
+                    row.append(text)
+                } else {
+                    row.append(text)
+                }
             case "row":
                 // Trim trailing empties; skip fully empty rows.
                 while row.last?.isEmpty == true { row.removeLast() }
@@ -275,14 +508,61 @@ enum OfficeTextExtractor {
             default: break
             }
         }
+
+        private func formattedNumber(_ raw: String) -> String {
+            guard let style = cellStyle, let kind = dateStyles[style], let serial = Double(raw) else { return raw }
+            let epoch: TimeInterval = uses1904 ? -2_082_844_800 : -2_209_161_600
+            let date = Date(timeIntervalSince1970: epoch + serial * 86_400)
+            switch kind {
+            case .date:
+                dateFormatter.dateStyle = .medium
+                dateFormatter.timeStyle = .none
+            case .time:
+                dateFormatter.dateStyle = .none
+                dateFormatter.timeStyle = .short
+            case .dateTime:
+                dateFormatter.dateStyle = .medium
+                dateFormatter.timeStyle = .short
+            }
+            return dateFormatter.string(from: date)
+        }
+
+        private static func columnIndex(_ reference: String) -> Int? {
+            var column = 0
+            var sawLetter = false
+            for scalar in reference.unicodeScalars {
+                let v = scalar.value
+                if v >= 65 && v <= 90 {
+                    column = column * 26 + Int(v - 64)
+                } else if v >= 97 && v <= 122 {
+                    column = column * 26 + Int(v - 96)
+                } else {
+                    break
+                }
+                sawLetter = true
+                if column > 16_384 { return nil }
+            }
+            return sawLetter ? column - 1 : nil
+        }
     }
 
     // MARK: - PowerPoint
 
     private static func powerpoint(_ zip: ZipArchive.Reader) throws -> NSAttributedString {
-        let slides = zip.names
-            .filter { $0.hasPrefix("ppt/slides/slide") && $0.hasSuffix(".xml") }
-            .sorted { slideNumber($0) < slideNumber($1) }
+        var slides: [String] = []
+        if let xml = try zip.read("ppt/presentation.xml") {
+            let c = PresentationCollector()
+            let p = XMLParser(data: xml)
+            p.delegate = c
+            p.parse()
+            let rels = try relationships(zip, at: "ppt/_rels/presentation.xml.rels", base: "ppt")
+            slides = c.slideRelationshipIDs.compactMap { rels[$0] }.filter { zip.contains($0) }
+        }
+        if slides.isEmpty {
+            slides = zip.names
+                .filter { $0.hasPrefix("ppt/slides/slide") && $0.hasSuffix(".xml") }
+                .sorted { slideNumber($0) < slideNumber($1) }
+        }
         guard !slides.isEmpty else { throw ExtractError.notOffice }
         let out = NSMutableAttributedString()
         for (index, file) in slides.enumerated() {
@@ -293,8 +573,8 @@ enum OfficeTextExtractor {
             p.parse()
             if index > 0 { out.append(pageBreak()) }
             out.append(paragraph("Slide \(index + 1)", font: UIFont.systemFont(ofSize: 9, weight: .medium), spacingAfter: 4))
-            for (i, para) in c.paragraphs.enumerated() where !para.trimmingCharacters(in: .whitespaces).isEmpty {
-                out.append(paragraph(para, font: i == 0 ? titleFont : bodyFont, spacingAfter: i == 0 ? 12 : 5))
+            for para in c.paragraphs where !para.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                out.append(paragraph(para.text, font: para.isTitle ? titleFont : bodyFont, spacingAfter: para.isTitle ? 12 : 5))
             }
         }
         return out
@@ -304,19 +584,48 @@ enum OfficeTextExtractor {
         Int(name.replacingOccurrences(of: "ppt/slides/slide", with: "").replacingOccurrences(of: ".xml", with: "")) ?? 0
     }
 
-    private final class SlideCollector: NSObject, XMLParserDelegate {
-        var paragraphs: [String] = []
+    private nonisolated final class PresentationCollector: NSObject, XMLParserDelegate {
+        var slideRelationshipIDs: [String] = []
+        private var inList = false
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            switch OfficeTextExtractor.localName(name) {
+            case "sldIdLst": inList = true
+            case "sldId":
+                if inList, let id = OfficeTextExtractor.relationshipID(in: attributes) { slideRelationshipIDs.append(id) }
+            default: break
+            }
+        }
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            if OfficeTextExtractor.localName(name) == "sldIdLst" { inList = false }
+        }
+    }
+
+    private nonisolated final class SlideCollector: NSObject, XMLParserDelegate {
+        nonisolated struct Para { var text: String; var isTitle: Bool }
+        var paragraphs: [Para] = []
         private var current = ""
         private var inT = false
+        private var shapeIsTitle = false
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-            if name == "a:p" { current = "" }
-            if name == "a:t" { inT = true }
-            if name == "a:br" { current += "\n" }
+            switch OfficeTextExtractor.localName(name) {
+            case "sp": shapeIsTitle = false
+            case "ph":
+                let type = attributes["type"]
+                if type == "title" || type == "ctrTitle" { shapeIsTitle = true }
+            case "p": if name.hasPrefix("a:") || !name.contains(":") { current = "" }
+            case "t": inT = true
+            case "br": current += "\n"
+            default: break
+            }
         }
         func parser(_ parser: XMLParser, foundCharacters string: String) { if inT { current += string } }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            if name == "a:t" { inT = false }
-            if name == "a:p" { paragraphs.append(current) }
+            switch OfficeTextExtractor.localName(name) {
+            case "t": inT = false
+            case "p": if name.hasPrefix("a:") || !name.contains(":") { paragraphs.append(Para(text: current, isTitle: shapeIsTitle)) }
+            case "sp": shapeIsTitle = false
+            default: break
+            }
         }
     }
 }

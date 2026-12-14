@@ -137,28 +137,149 @@ nonisolated enum PDFRedactor {
         guard !pending.isEmpty else { throw RedactionError.nothingToApply }
 
         var marksApplied = 0
+        var replaced: [ObjectIdentifier: Replacement] = [:]
+        var removedText = Set<String>()
         for index in pending.keys.sorted() {
             guard let page = document.page(at: index), let marks = pending[index] else { continue }
-            let replacement = try redactedCopy(of: page, marks: marks, pageIndex: index)
+            let redacted = try redactedCopy(of: page, marks: marks, pageIndex: index)
             document.removePage(at: index)
-            document.insert(replacement, at: index)
+            document.insert(redacted.page, at: index)
+            replaced[ObjectIdentifier(page)] = Replacement(original: page, page: redacted.page)
+            removedText.formUnion(redacted.removedText)
             marksApplied += marks.count
         }
+        retargetDestinations(in: document, replaced: replaced)
+        scrub(document, terms: scrubTerms(from: removedText))
         return Result(pagesRedacted: pending.count, marksApplied: marksApplied)
     }
 
+    private nonisolated struct Replacement {
+        let original: PDFPage
+        let page: PDFPage
+    }
+
+    private static func retargetDestinations(in document: PDFDocument, replaced: [ObjectIdentifier: Replacement]) {
+        guard !replaced.isEmpty else { return }
+        func moved(_ destination: PDFDestination?) -> PDFDestination? {
+            guard let destination, let page = destination.page,
+                  let replacement = replaced[ObjectIdentifier(page)] else { return nil }
+            let point = destination.point
+            let limit: CGFloat = 1_000_000
+            guard abs(point.x) < limit, abs(point.y) < limit else {
+                return PDFDestination(page: replacement.page, at: point)
+            }
+            let mapped = point.applying(replacement.original.transform(for: .mediaBox))
+            return PDFDestination(page: replacement.page, at: mapped)
+        }
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { continue }
+            for annotation in page.annotations {
+                if let destination = moved(annotation.destination) {
+                    annotation.destination = destination
+                } else if let destination = moved((annotation.action as? PDFActionGoTo)?.destination) {
+                    annotation.action = PDFActionGoTo(destination: destination)
+                }
+            }
+        }
+        func walk(_ item: PDFOutline) {
+            for childIndex in 0..<item.numberOfChildren {
+                guard let child = item.child(at: childIndex) else { continue }
+                if let destination = moved(child.destination) {
+                    child.destination = destination
+                } else if let destination = moved((child.action as? PDFActionGoTo)?.destination) {
+                    child.action = PDFActionGoTo(destination: destination)
+                }
+                walk(child)
+            }
+        }
+        if let root = document.outlineRoot { walk(root) }
+    }
+
+    private static func scrubTerms(from removed: Set<String>) -> [String] {
+        var terms = Set<String>()
+        for run in removed {
+            let trimmed = run.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 2 { terms.insert(trimmed) }
+            for word in trimmed.split(whereSeparator: { $0.isWhitespace }) where word.count >= 4 {
+                terms.insert(String(word))
+            }
+        }
+        return terms.sorted { $0.count > $1.count }
+    }
+
+    private static func scrubbed(_ text: String, terms: [String]) -> String {
+        var result = text
+        for term in terms {
+            var output = ""
+            var remainder = result[...]
+            while let range = remainder.range(of: term, options: [.caseInsensitive]) {
+                output.append(contentsOf: remainder[..<range.lowerBound])
+                output.append(String(repeating: "\u{2588}", count: remainder[range].count))
+                remainder = remainder[range.upperBound...]
+            }
+            output.append(contentsOf: remainder)
+            result = output
+        }
+        return result
+    }
+
+    private static func scrub(_ document: PDFDocument, terms: [String]) {
+        guard !terms.isEmpty else { return }
+        if var attributes = document.documentAttributes {
+            let keys: [PDFDocumentAttribute] = [.titleAttribute, .subjectAttribute, .keywordsAttribute, .authorAttribute]
+            var changed = false
+            for key in keys {
+                if let value = attributes[key] as? String {
+                    let clean = scrubbed(value, terms: terms)
+                    if clean != value { attributes[key] = clean; changed = true }
+                } else if let values = attributes[key] as? [String] {
+                    let clean = values.map { scrubbed($0, terms: terms) }
+                    if clean != values { attributes[key] = clean; changed = true }
+                }
+            }
+            if changed { document.documentAttributes = attributes }
+        }
+        func walk(_ item: PDFOutline) {
+            for childIndex in 0..<item.numberOfChildren {
+                guard let child = item.child(at: childIndex) else { continue }
+                if let label = child.label {
+                    let clean = scrubbed(label, terms: terms)
+                    if clean != label { child.label = clean }
+                }
+                walk(child)
+            }
+        }
+        if let root = document.outlineRoot { walk(root) }
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { continue }
+            for annotation in page.annotations {
+                guard let contents = annotation.contents else { continue }
+                let clean = scrubbed(contents, terms: terms)
+                if clean != contents { annotation.contents = clean }
+            }
+        }
+    }
+
     /// Builds the flattened replacement page.
-    private static func redactedCopy(of page: PDFPage, marks: [PDFAnnotation], pageIndex: Int) throws -> PDFPage {
+    private static func redactedCopy(
+        of page: PDFPage,
+        marks: [PDFAnnotation],
+        pageIndex: Int
+    ) throws -> (page: PDFPage, removedText: [String]) {
         let redactRects = marks.map(\.bounds)
 
         // 1. Collect glyphs outside the marks (page space) before anything
         //    changes, so the invisible layer reflects the original text.
-        let keptGlyphs = survivingGlyphs(on: page, excluding: redactRects)
+        let glyphs = survivingGlyphs(on: page, excluding: redactRects)
+        let keptGlyphs = glyphs.kept
 
         // 2. Detach ordinary annotations so they aren't burned into the
-        //    bitmap; widgets (form fields) stay and get flattened, because a
-        //    re-added widget would lose its AcroForm link anyway.
-        let detached = page.annotations.filter { !isMark($0) && $0.type != "Widget" && $0.type != "Link" }
+        //    bitmap. Form fields that a mark covers stay and get flattened.
+        let detached = page.annotations.filter { annotation in
+            guard !isMark(annotation) else { return false }
+            guard annotation.type == "Widget" else { return true }
+            return !redactRects.contains { $0.intersects(annotation.bounds) }
+        }
         for annotation in detached { page.removeAnnotation(annotation) }
 
         // 3. Turn the marks opaque so PDFKit paints solid black, with all the
@@ -236,10 +357,30 @@ nonisolated enum PDFRedactor {
         for annotation in detached {
             let overlapsRedaction = redactRects.contains { $0.intersects(annotation.bounds) }
             if overlapsRedaction { continue }
-            annotation.bounds = annotation.bounds.applying(transform)
+            remap(annotation, with: transform)
             newPage.addAnnotation(annotation)
         }
-        return newPage
+        return (newPage, glyphs.removed)
+    }
+
+    private static func remap(_ annotation: PDFAnnotation, with transform: CGAffineTransform) {
+        let old = annotation.bounds
+        let new = old.applying(transform)
+        let local = CGAffineTransform(translationX: old.minX, y: old.minY)
+            .concatenating(transform)
+            .concatenating(CGAffineTransform(translationX: -new.minX, y: -new.minY))
+        if let paths = annotation.paths, !paths.isEmpty {
+            for path in paths { annotation.remove(path) }
+            for path in paths {
+                guard let moved = path.copy() as? UIBezierPath else { continue }
+                moved.apply(local)
+                annotation.add(moved)
+            }
+        }
+        annotation.bounds = new
+        if let quads = annotation.quadrilateralPoints, !quads.isEmpty {
+            annotation.quadrilateralPoints = quads.map { NSValue(cgPoint: $0.cgPointValue.applying(local)) }
+        }
     }
 
     struct Glyph {
@@ -250,17 +391,21 @@ nonisolated enum PDFRedactor {
     /// Groups consecutive characters that don't intersect any redaction
     /// rect into short runs (same line, adjacent), so the invisible layer
     /// has word-level runs rather than thousands of single characters.
-    private static func survivingGlyphs(on page: PDFPage, excluding rects: [CGRect]) -> [Glyph] {
-        guard let text = page.string, !text.isEmpty else { return [] }
+    private static func survivingGlyphs(
+        on page: PDFPage,
+        excluding rects: [CGRect]
+    ) -> (kept: [Glyph], removed: [String]) {
+        guard let text = page.string, !text.isEmpty else { return ([], []) }
         let count = page.numberOfCharacters
-        guard count > 0 else { return [] }
-        // PDFKit indexes characters in UTF-16 units; walk the NSString so
-        // emoji and combining marks don't shift every following glyph.
-        let ns = text as NSString
-        let unitCount = min(count, ns.length)
+        guard count > 0 else { return ([], []) }
+        // PDFKit indexes characters in UTF-16 units; walk the scalars and
+        // keep the UTF-16 offset so emoji and combining marks don't shift
+        // every following glyph.
         var result: [Glyph] = []
+        var removed: [String] = []
         var runText = ""
         var runBounds = CGRect.null
+        var removedRun = ""
 
         func flush() {
             if !runText.trimmingCharacters(in: .whitespaces).isEmpty, !runBounds.isNull {
@@ -270,18 +415,32 @@ nonisolated enum PDFRedactor {
             runBounds = .null
         }
 
-        for i in 0..<unitCount {
-            let unit = ns.character(at: i)
-            guard let scalar = Unicode.Scalar(unit) else { continue } // surrogate half: skip, pair handled by neighbour
-            let ch = Character(scalar)
-            if ch == "\n" || ch == "\r" { flush(); continue }
+        func flushRemoved() {
+            if !removedRun.trimmingCharacters(in: .whitespaces).isEmpty {
+                removed.append(removedRun)
+            }
+            removedRun = ""
+        }
+
+        var offset = 0
+        for scalar in text.unicodeScalars {
+            let i = offset
+            offset += scalar.utf16.count
+            guard i < count else { break }
+            if scalar == "\n" || scalar == "\r" { flush(); flushRemoved(); continue }
             let bounds = page.characterBounds(at: i)
-            guard bounds.width > 0, bounds.height > 0 else { flush(); continue }
+            guard bounds.width > 0, bounds.height > 0 else {
+                flush()
+                if scalar.properties.isWhitespace { removedRun.unicodeScalars.append(scalar) } else { flushRemoved() }
+                continue
+            }
             let center = CGPoint(x: bounds.midX, y: bounds.midY)
             if rects.contains(where: { $0.contains(center) || $0.intersects(bounds.insetBy(dx: bounds.width * 0.25, dy: bounds.height * 0.25)) }) {
                 flush()
+                removedRun.unicodeScalars.append(scalar)
                 continue
             }
+            flushRemoved()
             // New run when the baseline jumps or there's a horizontal gap
             // larger than a character.
             if !runBounds.isNull {
@@ -289,11 +448,12 @@ nonisolated enum PDFRedactor {
                 let adjacent = abs(bounds.minX - runBounds.maxX) < bounds.width * 1.5
                 if !sameLine || !adjacent { flush() }
             }
-            runText.append(ch)
+            runText.unicodeScalars.append(scalar)
             runBounds = runBounds.isNull ? bounds : runBounds.union(bounds)
         }
         flush()
-        return result
+        flushRemoved()
+        return (result, removed)
     }
 }
 

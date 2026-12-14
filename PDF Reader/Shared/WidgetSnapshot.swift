@@ -14,6 +14,7 @@ nonisolated enum WidgetSnapshot {
         var lastOpened: Date?
         /// File name of the thumbnail inside `thumbnailsURL`, if written.
         var thumbnail: String?
+        var isPasswordProtected: Bool?
 
         var deepLink: URL { URL(string: "pdfeditor://document/\(id.uuidString)?src=widget")! }
     }

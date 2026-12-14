@@ -48,6 +48,8 @@ final class DocumentTranslator {
     private static let stallTimeout: TimeInterval = 75
 
     private(set) var state: State = .idle
+    private(set) var untranslatedPageCount = 0
+    private var progress: TranslationProgress?
     private var task: Task<Void, Never>?
     private var pendingURL: URL?
     private var activeRun: AIAnalyticsRun?
@@ -61,13 +63,22 @@ final class DocumentTranslator {
         let lines: [String]
     }
 
-    func translate(_ document: Document, to language: TranslationLanguage) {
+    private struct TranslationProgress {
+        let sourceURL: URL
+        let language: TranslationLanguage
+        let pageLines: [[LineInfo]]
+        let batches: [Batch]
+        var results: [Int: [String]]
+    }
+
+    func translate(_ document: Document, to language: TranslationLanguage, resume: Bool = false) {
         cancelCurrent()
         state = .extracting
+        untranslatedPageCount = 0
 
         let sourceURL = document.fileURL
         let runID = String(UUID().uuidString.prefix(8))
-        translatorLog.notice("[\(runID, privacy: .public)] translate start: doc=\(document.title, privacy: .public) size=\(document.fileSize) language=\(language.displayName, privacy: .public)")
+        translatorLog.notice("[\(runID, privacy: .public)] translate start: doc=\(document.title, privacy: .public) size=\(document.fileSize) language=\(language.displayName, privacy: .public) resume=\(resume)")
 
         guard let pdf = PDFDocument.opened(at: sourceURL) else {
             translatorLog.error("[\(runID, privacy: .public)] PDFDocument(url:) returned nil for \(sourceURL.lastPathComponent, privacy: .public)")
@@ -76,7 +87,15 @@ final class DocumentTranslator {
         }
         guard !pdf.isLocked else {
             translatorLog.error("[\(runID, privacy: .public)] source PDF is locked")
-            state = .failed("Couldn't read the source PDF (locked).")
+            state = .failed(DocumentText.lockedMessage)
+            return
+        }
+        let protection = PDFProtection(document: pdf, url: sourceURL)
+        do {
+            try protection.require(.copyText)
+        } catch {
+            translatorLog.error("[\(runID, privacy: .public)] source PDF doesn't allow copying text")
+            state = .failed(error.localizedDescription)
             return
         }
         guard pdf.pageCount > 0 else {
@@ -109,102 +128,157 @@ final class DocumentTranslator {
             .pageBucket: AppAnalytics.pageBucket(pageCount),
         ])
 
+        let saved: TranslationProgress?
+        if resume, let previous = progress, previous.sourceURL == sourceURL, previous.language == language {
+            saved = previous
+        } else {
+            saved = nil
+            progress = nil
+        }
+
         startWatchdog()
         task = Task { [weak self] in
             guard let self else { return }
 
-            // 1. Extract line-level text + bbox from every page.
-            translatorLog.notice("[\(runID, privacy: .public)] extraction phase begin")
-            let extractStart = Date()
-            let allPageLines: [[LineInfo]] = await Task.detached(priority: .userInitiated) {
-                Self.extractAllPageLines(from: sourceURL, pageCount: pageCount, runID: runID)
-            }.value
+            let allPageLines: [[LineInfo]]
+            let batches: [Batch]
+            if let saved {
+                translatorLog.notice("[\(runID, privacy: .public)] resuming: \(saved.results.count)/\(saved.batches.count) batch(es) already translated")
+                allPageLines = saved.pageLines
+                batches = saved.batches
+            } else {
+                // 1. Extract line-level text + bbox from every page.
+                translatorLog.notice("[\(runID, privacy: .public)] extraction phase begin")
+                let extractStart = Date()
+                let extracted: [[LineInfo]] = await Task.detached(priority: .userInitiated) {
+                    Self.extractAllPageLines(from: sourceURL, pageCount: pageCount, runID: runID)
+                }.value
+                let lineCount = extracted.reduce(0) { $0 + $1.count }
+                translatorLog.notice("[\(runID, privacy: .public)] extraction phase done in \(Self.elapsed(extractStart))ms — pages=\(extracted.count) lines=\(lineCount)")
+
+                if lineCount == 0 {
+                    translatorLog.error("[\(runID, privacy: .public)] no extractable text found in any page")
+                    self.finishRun(label: "no_text")
+                    self.state = .failed("This document has no extractable text. Try a PDF with selectable text.")
+                    return
+                }
+                if Task.isCancelled { return }
+
+                let budget = generator.textBudget(onDevice: Self.onDevicePerCallCharBudget, cloud: Self.cloudPerCallCharBudget)
+                var made: [Batch] = []
+                for (pageIndex, lines) in extracted.enumerated() {
+                    made.append(contentsOf: Self.batches(for: lines.map { $0.text }, page: pageIndex, budget: budget))
+                }
+                allPageLines = extracted
+                batches = made
+                self.progress = TranslationProgress(
+                    sourceURL: sourceURL, language: language,
+                    pageLines: extracted, batches: made, results: [:]
+                )
+            }
+
             let totalLines = allPageLines.reduce(0) { $0 + $1.count }
             let totalChars = allPageLines.reduce(0) { acc, page in
                 acc + page.reduce(0) { $0 + $1.text.count }
             }
-            translatorLog.notice("[\(runID, privacy: .public)] extraction phase done in \(Self.elapsed(extractStart))ms — pages=\(allPageLines.count) lines=\(totalLines) chars=\(totalChars)")
-
-            if totalLines == 0 {
-                translatorLog.error("[\(runID, privacy: .public)] no extractable text found in any page")
-                self.finishRun(label: "no_text")
-                self.state = .failed("This document has no extractable text. Try a PDF with selectable text.")
-                return
-            }
-
             if Task.isCancelled { return }
-            self.lastProgressAt = Date()
-            self.state = .translating(progress: 0, currentPage: 1, totalPages: pageCount)
 
             // 2. Translate in small batches, several at a time, and report
-            // progress as each one lands rather than once per page.
-            let budget = generator.textBudget(onDevice: Self.onDevicePerCallCharBudget, cloud: Self.cloudPerCallCharBudget)
-            var batches: [Batch] = []
-            for (pageIndex, lines) in allPageLines.enumerated() {
-                batches.append(contentsOf: Self.batches(for: lines.map { $0.text }, page: pageIndex, budget: budget))
-            }
-            // Anything that doesn't come back translated keeps its original text.
-            var translatedTexts: [[String]] = allPageLines.map { $0.map { $0.text } }
+            // progress as each one lands rather than once per page. A batch
+            // that still fails after its retries keeps its original text and
+            // the run carries on; Try Again only redoes those batches.
+            var results = self.progress?.results ?? [:]
+            let pending = batches.indices.filter { results[$0] == nil }
             let concurrency = generator.backend == .cloud ? Self.cloudConcurrency : 1
             let batchTotal = batches.count
-            var doneLines = 0
+            var doneLines = batches.indices.filter { results[$0] != nil }.reduce(0) { $0 + batches[$1].lines.count }
             var furthestPage = 1
-            translatorLog.notice("[\(runID, privacy: .public)] translating \(batchTotal) batch(es), \(concurrency) at a time")
+            var lastError: AIError?
+            var stopError: AIError?
+            self.lastProgressAt = Date()
+            self.state = .translating(
+                progress: min(Double(doneLines) / Double(max(totalLines, 1)), 1),
+                currentPage: 1,
+                totalPages: pageCount
+            )
+            translatorLog.notice("[\(runID, privacy: .public)] translating \(pending.count) of \(batchTotal) batch(es), \(concurrency) at a time")
 
-            do {
-                try await withThrowingTaskGroup(of: (Int, [String]).self) { group in
-                    var next = 0
-                    while next < min(concurrency, batchTotal) {
-                        let index = next
-                        let batch = batches[index]
-                        group.addTask {
-                            let result = try await Self.translateBatch(
-                                lines: batch.lines, generator: generator, languageName: languageName,
-                                runID: runID, pageIndex: batch.page + 1, batchIndex: index + 1, batchTotal: batchTotal
-                            )
-                            return (index, result)
-                        }
-                        next += 1
-                    }
-                    while let (index, result) = try await group.next() {
-                        let batch = batches[index]
-                        for (offset, text) in result.enumerated() where offset < batch.lines.count {
-                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                translatedTexts[batch.page][batch.start + offset] = text
-                            }
-                        }
-                        doneLines += batch.lines.count
-                        furthestPage = max(furthestPage, batch.page + 1)
-                        self.lastProgressAt = Date()
-                        self.state = .translating(
-                            progress: min(Double(doneLines) / Double(max(totalLines, 1)), 1),
-                            currentPage: min(furthestPage, pageCount),
-                            totalPages: pageCount
+            await withTaskGroup(of: (Int, [String]?, AIError?).self) { group in
+                var cursor = 0
+                while cursor < min(concurrency, pending.count) {
+                    let index = pending[cursor]
+                    let lines = batches[index].lines
+                    let page = batches[index].page
+                    group.addTask {
+                        await Self.runBatch(
+                            index: index, lines: lines, generator: generator, languageName: languageName,
+                            runID: runID, pageIndex: page + 1, batchTotal: batchTotal
                         )
-                        if next < batchTotal {
-                            let nextIndex = next
-                            let nextBatch = batches[nextIndex]
-                            group.addTask {
-                                let result = try await Self.translateBatch(
-                                    lines: nextBatch.lines, generator: generator, languageName: languageName,
-                                    runID: runID, pageIndex: nextBatch.page + 1, batchIndex: nextIndex + 1, batchTotal: batchTotal
-                                )
-                                return (nextIndex, result)
-                            }
-                            next += 1
+                    }
+                    cursor += 1
+                }
+                while let (index, result, error) = await group.next() {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return
+                    }
+                    let batch = batches[index]
+                    if let result {
+                        results[index] = result
+                        self.progress?.results[index] = result
+                    } else if let error {
+                        lastError = error
+                        if Self.stopsRun(error) {
+                            stopError = error
+                            group.cancelAll()
+                            return
                         }
+                    }
+                    doneLines += batch.lines.count
+                    furthestPage = max(furthestPage, batch.page + 1)
+                    self.lastProgressAt = Date()
+                    self.state = .translating(
+                        progress: min(Double(doneLines) / Double(max(totalLines, 1)), 1),
+                        currentPage: min(furthestPage, pageCount),
+                        totalPages: pageCount
+                    )
+                    if cursor < pending.count {
+                        let nextIndex = pending[cursor]
+                        let nextLines = batches[nextIndex].lines
+                        let nextPage = batches[nextIndex].page
+                        group.addTask {
+                            await Self.runBatch(
+                                index: nextIndex, lines: nextLines, generator: generator, languageName: languageName,
+                                runID: runID, pageIndex: nextPage + 1, batchTotal: batchTotal
+                            )
+                        }
+                        cursor += 1
                     }
                 }
-            } catch is CancellationError {
+            }
+
+            if Task.isCancelled {
                 translatorLog.notice("[\(runID, privacy: .public)] cancelled during translation")
                 return
-            } catch {
-                if Task.isCancelled { return }
-                translatorLog.error("[\(runID, privacy: .public)] translation FAILED: \(String(describing: error), privacy: .public)")
-                self.finishRun(failure: error)
-                self.state = .failed(Self.message(for: error))
+            }
+            if let failure = stopError ?? (results.isEmpty ? lastError : nil) {
+                translatorLog.error("[\(runID, privacy: .public)] translation FAILED: \(String(describing: failure), privacy: .public)")
+                self.finishRun(failure: failure)
+                self.state = .failed(Self.message(for: failure))
                 return
             }
+
+            // Anything that didn't come back translated keeps its original text.
+            var translatedTexts: [[String]] = allPageLines.map { $0.map { $0.text } }
+            for (index, result) in results {
+                let batch = batches[index]
+                for (offset, text) in result.enumerated() where offset < batch.lines.count {
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        translatedTexts[batch.page][batch.start + offset] = text
+                    }
+                }
+            }
+            let untranslatedPages = Set(batches.indices.filter { results[$0] == nil }.map { batches[$0].page }).count
 
             // Pair each original bbox with its translation.
             var translatedPages: [[TranslatedSegment]] = []
@@ -227,6 +301,7 @@ final class DocumentTranslator {
                     sourceURL: sourceURL,
                     translatedPages: translatedPages,
                     isRTL: isRTL,
+                    protection: protection,
                     destinationURL: tempURL,
                     runID: runID
                 )
@@ -234,7 +309,10 @@ final class DocumentTranslator {
 
             if Task.isCancelled {
                 translatorLog.notice("[\(runID, privacy: .public)] cancelled during render")
-                if let url = render?.url { try? FileManager.default.removeItem(at: url) }
+                if let url = render?.url {
+                    try? FileManager.default.removeItem(at: url)
+                    DocumentPasswordStore.remove(for: url)
+                }
                 return
             }
             guard let render else {
@@ -243,13 +321,45 @@ final class DocumentTranslator {
                 self.state = .failed("Couldn't render the translated PDF.")
                 return
             }
-            translatorLog.notice("[\(runID, privacy: .public)] render phase done in \(Self.elapsed(renderStart))ms — pageCount=\(render.pageCount)")
+            translatorLog.notice("[\(runID, privacy: .public)] render phase done in \(Self.elapsed(renderStart))ms — pageCount=\(render.pageCount) untranslatedPages=\(untranslatedPages)")
 
             self.pendingURL = render.url
+            self.untranslatedPageCount = untranslatedPages
             self.state = .ready(translatedURL: render.url, pageCount: render.pageCount)
             self.activeRun?.succeeded(outputChars: totalChars)
             self.activeRun = nil
             translatorLog.notice("[\(runID, privacy: .public)] translate complete")
+        }
+    }
+
+    private static func runBatch(
+        index: Int,
+        lines: [String],
+        generator: any AIGenerator,
+        languageName: String,
+        runID: String,
+        pageIndex: Int,
+        batchTotal: Int
+    ) async -> (Int, [String]?, AIError?) {
+        do {
+            let result = try await translateBatch(
+                lines: lines, generator: generator, languageName: languageName,
+                runID: runID, pageIndex: pageIndex, batchIndex: index + 1, batchTotal: batchTotal
+            )
+            return (index, result, nil)
+        } catch is CancellationError {
+            return (index, nil, nil)
+        } catch {
+            translatorLog.error("[\(runID, privacy: .public)] page \(pageIndex) batch \(index + 1)/\(batchTotal) left untranslated: \(String(describing: error), privacy: .public)")
+            return (index, nil, AIError.from(error))
+        }
+    }
+
+    private static func stopsRun(_ error: AIError) -> Bool {
+        switch error {
+        case .offline, .consentRequired, .notConfigured: return true
+        case .server(let status, _): return status == 401
+        default: return false
         }
     }
 
@@ -273,6 +383,8 @@ final class DocumentTranslator {
             try? FileManager.default.copyItem(at: url, to: destination)
             try? FileManager.default.removeItem(at: url)
         }
+        DocumentPasswordStore.moveSecrets(from: url, to: destination)
+        DocumentPasswordStore.remove(for: url)
         let fileSize = (try? FileManager.default
             .attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
 
@@ -284,11 +396,18 @@ final class DocumentTranslator {
             pageCount: pageCount
         )
         if let pdf = PDFDocument.opened(at: destination), let body = pdf.string {
-            document.ocrText = body
+            if pdf.isEncrypted {
+                LockedTextStore.store(body, for: destination)
+            } else {
+                document.ocrText = body
+            }
         }
         context.insert(document)
         pendingURL = nil
+        progress = nil
+        untranslatedPageCount = 0
         state = .idle
+        EntitlementStore.shared.recordUse(.aiAction)
         AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.translate.rawValue, .action: "save_to_library"])
         return document
     }
@@ -299,6 +418,7 @@ final class DocumentTranslator {
         }
         if let url = pendingURL {
             try? FileManager.default.removeItem(at: url)
+            DocumentPasswordStore.remove(for: url)
             pendingURL = nil
         }
         state = .idle
@@ -362,6 +482,7 @@ final class DocumentTranslator {
         activeRun = nil
         if let url = pendingURL {
             try? FileManager.default.removeItem(at: url)
+            DocumentPasswordStore.remove(for: url)
             pendingURL = nil
         }
     }
@@ -451,24 +572,31 @@ final class DocumentTranslator {
         return result
     }
 
-    /// One retry for the failures that usually clear on their own (a dropped
-    /// connection, a busy service). Anything else is thrown straight away.
+    /// Retries with exponential backoff the failures that usually clear on
+    /// their own (a dropped connection, a busy on-device model). The cloud
+    /// client already retries busy replies itself, honouring `retry-after`.
+    /// Anything else is thrown straight away.
     private static func respondWithRetry(
         generator: any AIGenerator,
         instructions: String,
         prompt: String
     ) async throws -> String {
-        do {
-            return try await generator.respond(instructions: instructions, prompt: prompt)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            switch AIError.from(error) {
-            case .busy, .network:
-                try await Task.sleep(for: .seconds(2))
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
                 return try await generator.respond(instructions: instructions, prompt: prompt)
-            default:
-                throw error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let retryable: Bool
+                switch AIError.from(error) {
+                case .network: retryable = true
+                case .busy: retryable = generator.backend == .onDevice
+                default: retryable = false
+                }
+                guard retryable, attempt < 3 else { throw error }
+                try await Task.sleep(for: .seconds(pow(2, Double(attempt))))
             }
         }
     }
@@ -635,6 +763,7 @@ final class DocumentTranslator {
         sourceURL: URL,
         translatedPages: [[TranslatedSegment]],
         isRTL: Bool,
+        protection: PDFProtection,
         destinationURL: URL,
         runID: String
     ) -> (url: URL, pageCount: Int)? {
@@ -646,7 +775,7 @@ final class DocumentTranslator {
             translatorLog.error("[\(runID, privacy: .public)] renderPDF: first page nil")
             return nil
         }
-        let firstBounds = firstPage.bounds(for: .mediaBox)
+        let firstBounds = CGRect(origin: .zero, size: firstPage.displaySize(for: .cropBox))
 
         let renderer = UIGraphicsPDFRenderer(bounds: firstBounds)
         let data = renderer.pdfData { ctx in
@@ -655,16 +784,17 @@ final class DocumentTranslator {
                     translatorLog.error("[\(runID, privacy: .public)] renderPDF: page \(pageIndex + 1) nil")
                     continue
                 }
-                let pageBounds = page.bounds(for: .mediaBox)
-                ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+                let pageSize = page.displaySize(for: .cropBox)
+                ctx.beginPage(withBounds: CGRect(origin: .zero, size: pageSize), pageInfo: [:])
                 let cg = ctx.cgContext
 
-                // 1. Draw original page as background. PDF coords are bottom-up;
-                // UIGraphicsPDFRenderer's context is top-down, so flip first.
+                // 1. Draw the original page upright as background. Display
+                // space is bottom-up; UIGraphicsPDFRenderer's context is
+                // top-down, so flip first.
                 cg.saveGState()
-                cg.translateBy(x: 0, y: pageBounds.height)
+                cg.translateBy(x: 0, y: pageSize.height)
                 cg.scaleBy(x: 1, y: -1)
-                page.draw(with: .mediaBox, to: cg)
+                page.drawUpright(in: cg, box: .cropBox)
                 cg.restoreGState()
 
                 // 2. Overlay translated text in UIKit top-down coords.
@@ -672,9 +802,17 @@ final class DocumentTranslator {
                     ? translatedPages[pageIndex]
                     : []
                 for segment in segments {
+                    let display = page.displayRect(fromPage: segment.bbox, box: .cropBox)
+                    guard !display.isNull, display.width > 0, display.height > 0 else { continue }
+                    let topDown = CGRect(
+                        x: display.minX,
+                        y: pageSize.height - display.maxY,
+                        width: display.width,
+                        height: display.height
+                    )
                     drawTranslatedSegment(
-                        segment: segment,
-                        pageBounds: pageBounds,
+                        text: segment.text,
+                        bbox: topDown,
                         isRTL: isRTL
                     )
                 }
@@ -682,11 +820,20 @@ final class DocumentTranslator {
             }
         }
 
-        do {
-            try data.write(to: destinationURL)
-        } catch {
-            translatorLog.error("[\(runID, privacy: .public)] renderPDF: data.write FAILED: \(String(describing: error), privacy: .public)")
-            return nil
+        if protection.isEncrypted {
+            guard let output = PDFDocument(data: data),
+                  PDFProtection.write(output, to: destinationURL, protection: protection)
+            else {
+                translatorLog.error("[\(runID, privacy: .public)] renderPDF: protected write FAILED")
+                return nil
+            }
+        } else {
+            do {
+                try data.write(to: destinationURL)
+            } catch {
+                translatorLog.error("[\(runID, privacy: .public)] renderPDF: data.write FAILED: \(String(describing: error), privacy: .public)")
+                return nil
+            }
         }
         let bytes = (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
         translatorLog.notice("[\(runID, privacy: .public)] renderPDF: wrote \(bytes) bytes to \(destinationURL.lastPathComponent, privacy: .public)")
@@ -694,17 +841,10 @@ final class DocumentTranslator {
     }
 
     nonisolated private static func drawTranslatedSegment(
-        segment: TranslatedSegment,
-        pageBounds: CGRect,
+        text: String,
+        bbox: CGRect,
         isRTL: Bool
     ) {
-        // PDF bbox is bottom-up; convert to top-down for UIKit drawing.
-        let bbox = CGRect(
-            x: segment.bbox.minX,
-            y: pageBounds.height - segment.bbox.maxY,
-            width: segment.bbox.width,
-            height: segment.bbox.height
-        )
         let mask = bbox.insetBy(dx: -1.5, dy: -1.5)
 
         // 1. Mask original text. White is the safest neutral cover for most
@@ -721,7 +861,7 @@ final class DocumentTranslator {
 
         let baseFontSize = max(6, bbox.height * 0.78)
         let font = sizedFont(
-            for: segment.text,
+            for: text,
             startingFontSize: baseFontSize,
             fittingWidth: bbox.width,
             minSize: 5
@@ -732,7 +872,7 @@ final class DocumentTranslator {
             .foregroundColor: UIColor.black,
             .paragraphStyle: paragraph
         ]
-        let attributed = NSAttributedString(string: segment.text, attributes: attrs)
+        let attributed = NSAttributedString(string: text, attributes: attrs)
 
         // Center text vertically within the original line bbox.
         let lineHeight = font.lineHeight

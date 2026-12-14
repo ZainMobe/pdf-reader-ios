@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		6D403578434ADCB9DAE21B32 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = 4FF5D50D8D4D8B161371E384 /* FirebaseCrashlytics */; };
 		BF505F02306D48B40016AA74 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BF505EF8306D48B40016AA74 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A7E1D00F306F000000C1A0A2 /* PDFWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BF506385306E12480016AA74 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = BF506384306E12480016AA74 /* RevenueCat */; };
 		BFA9AFB62FBD93B900EF62F7 /* SwiftyDropbox in Frameworks */ = {isa = PBXBuildFile; productRef = BFA9AFB52FBD93B900EF62F7 /* SwiftyDropbox */; };
 		FB1A00042F00000100A1B2C3 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = FB1A00022F00000100A1B2C3 /* FirebaseCore */; };
@@ -23,6 +24,13 @@
 			remoteGlobalIDString = BF505EF7306D48B40016AA74;
 			remoteInfo = ShareExtension;
 		};
+		A7E1D00F306F000000C1A0A3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BFA9AAAB2FBC091400EF62F7 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A7E1D00F306F000000C1A0AB;
+			remoteInfo = PDFWidgets;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -33,6 +41,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				BF505F02306D48B40016AA74 /* ShareExtension.appex in Embed Foundation Extensions */,
+				A7E1D00F306F000000C1A0A2 /* PDFWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -41,6 +50,7 @@
 
 /* Begin PBXFileReference section */
 		BF505EF8306D48B40016AA74 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PDFWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BFA9AAB32FBC091400EF62F7 /* PDF Reader.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "PDF Reader.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -60,6 +70,20 @@
 			);
 			target = BF505EF7306D48B40016AA74 /* ShareExtension */;
 		};
+		A7E1D00F306F000000C1A0A5 /* Exceptions for "PDFWidgets" folder in "PDFWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A7E1D00F306F000000C1A0AB /* PDFWidgets */;
+		};
+		A7E1D00F306F000000C1A0A6 /* Exceptions for "PDF Reader" folder in "PDFWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Shared/WidgetSnapshot.swift,
+			);
+			target = A7E1D00F306F000000C1A0AB /* PDFWidgets */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -71,10 +95,19 @@
 			path = ShareExtension;
 			sourceTree = "<group>";
 		};
+		A7E1D00F306F000000C1A0A7 /* PDFWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A7E1D00F306F000000C1A0A5 /* Exceptions for "PDFWidgets" folder in "PDFWidgets" target */,
+			);
+			path = PDFWidgets;
+			sourceTree = "<group>";
+		};
 		BFA9AAB52FBC091400EF62F7 /* PDF Reader */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				BF506382306D7DA70016AA74 /* Exceptions for "PDF Reader" folder in "ShareExtension" target */,
+				A7E1D00F306F000000C1A0A6 /* Exceptions for "PDF Reader" folder in "PDFWidgets" target */,
 			);
 			path = "PDF Reader";
 			sourceTree = "<group>";
@@ -82,6 +115,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		A7E1D00F306F000000C1A0A9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BF505EF5306D48B40016AA74 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -109,6 +149,7 @@
 			children = (
 				BFA9AAB52FBC091400EF62F7 /* PDF Reader */,
 				BF505EF9306D48B40016AA74 /* ShareExtension */,
+				A7E1D00F306F000000C1A0A7 /* PDFWidgets */,
 				BFA9AAB42FBC091400EF62F7 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -118,6 +159,7 @@
 			children = (
 				BFA9AAB32FBC091400EF62F7 /* PDF Reader.app */,
 				BF505EF8306D48B40016AA74 /* ShareExtension.appex */,
+				A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -125,6 +167,28 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		A7E1D00F306F000000C1A0AB /* PDFWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A7E1D00F306F000000C1A0AE /* Build configuration list for PBXNativeTarget "PDFWidgets" */;
+			buildPhases = (
+				A7E1D00F306F000000C1A0A8 /* Sources */,
+				A7E1D00F306F000000C1A0A9 /* Frameworks */,
+				A7E1D00F306F000000C1A0AA /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A7E1D00F306F000000C1A0A7 /* PDFWidgets */,
+			);
+			name = PDFWidgets;
+			packageProductDependencies = (
+			);
+			productName = PDFWidgets;
+			productReference = A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		BF505EF7306D48B40016AA74 /* ShareExtension */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = BF505F07306D48B40016AA74 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
@@ -161,6 +225,7 @@
 			);
 			dependencies = (
 				BF505F01306D48B40016AA74 /* PBXTargetDependency */,
+				A7E1D00F306F000000C1A0A4 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				BFA9AAB52FBC091400EF62F7 /* PDF Reader */,
@@ -188,6 +253,9 @@
 				LastUpgradeCheck = 2650;
 				TargetAttributes = {
 					BF505EF7306D48B40016AA74 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					A7E1D00F306F000000C1A0AB = {
 						CreatedOnToolsVersion = 27.0;
 					};
 					BFA9AAB22FBC091400EF62F7 = {
@@ -222,11 +290,19 @@
 			targets = (
 				BFA9AAB22FBC091400EF62F7 /* PDF Reader */,
 				BF505EF7306D48B40016AA74 /* ShareExtension */,
+				A7E1D00F306F000000C1A0AB /* PDFWidgets */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		A7E1D00F306F000000C1A0AA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BF505EF6306D48B40016AA74 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -266,6 +342,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		A7E1D00F306F000000C1A0A8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		BF505EF4306D48B40016AA74 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -288,9 +371,76 @@
 			target = BF505EF7306D48B40016AA74 /* ShareExtension */;
 			targetProxy = BF505F00306D48B40016AA74 /* PBXContainerItemProxy */;
 		};
+		A7E1D00F306F000000C1A0A4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A7E1D00F306F000000C1A0AB /* PDFWidgets */;
+			targetProxy = A7E1D00F306F000000C1A0A3 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		A7E1D00F306F000000C1A0AC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PDFWidgets/PDFWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5P7HEMT4DQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PDFWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "PDF Editor";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.wappltd.PDF-Reader.PDFWidgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A7E1D00F306F000000C1A0AD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = PDFWidgets/PDFWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5P7HEMT4DQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PDFWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "PDF Editor";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.wappltd.PDF-Reader.PDFWidgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		BF505F04306D48B40016AA74 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -569,6 +719,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		A7E1D00F306F000000C1A0AE /* Build configuration list for PBXNativeTarget "PDFWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A7E1D00F306F000000C1A0AC /* Debug */,
+				A7E1D00F306F000000C1A0AD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		BF505F07306D48B40016AA74 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

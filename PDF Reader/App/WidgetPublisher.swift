@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PDFKit
 import SwiftData
 import UIKit
 import WidgetKit
@@ -15,7 +16,7 @@ enum WidgetPublisher {
         // Snapshot model values now; nothing below touches SwiftData.
         let sorted = documents.sorted { ($0.lastOpenedAt ?? $0.addedAt) > ($1.lastOpenedAt ?? $1.addedAt) }
         let recents = sorted.prefix(WidgetSnapshot.maxRecents).map {
-            (id: $0.id, title: $0.title, pageCount: $0.pageCount, lastOpened: $0.lastOpenedAt, thumb: $0.thumbnailData)
+            (id: $0.id, title: $0.title, pageCount: $0.pageCount, lastOpened: $0.lastOpenedAt, thumb: $0.thumbnailData, url: $0.fileURL)
         }
         let total = documents.count
 
@@ -42,7 +43,8 @@ enum WidgetPublisher {
                 }
                 payloadRecents.append(WidgetSnapshot.Recent(
                     id: item.id, title: item.title, pageCount: item.pageCount,
-                    lastOpened: item.lastOpened, thumbnail: name
+                    lastOpened: item.lastOpened, thumbnail: name,
+                    isPasswordProtected: isPasswordProtected(pageCount: item.pageCount, url: item.url)
                 ))
             }
             // Drop thumbnails for documents that fell out of the recents.
@@ -54,6 +56,12 @@ enum WidgetPublisher {
             WidgetSnapshot.write(WidgetSnapshot.Payload(updatedAt: .now, documentCount: total, recents: payloadRecents))
             WidgetCenter.shared.reloadAllTimelines()
         }
+    }
+
+    nonisolated private static func isPasswordProtected(pageCount: Int, url: URL) -> Bool {
+        if pageCount <= 0 { return true }
+        guard DocumentStorage.isLocallyAvailable(url), let pdf = PDFDocument.opened(at: url) else { return false }
+        return pdf.isLocked
     }
 
     nonisolated private static func fitted(_ size: CGSize, maxEdge: CGFloat) -> CGSize {

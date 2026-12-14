@@ -100,6 +100,9 @@ struct MergePDFsIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         guard files.count >= 1 else { throw IntentError.noInput }
+        guard await MainActor.run(body: { EntitlementStore.shared.canUse(.tool) }) else {
+            throw IntentError.needsPro
+        }
         let merged = PDFDocument()
         for file in files {
             guard let pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
@@ -114,6 +117,7 @@ struct MergePDFsIntent: AppIntent {
         let safe = DocumentStorage.sanitizedTitle(name, fallback: "Merged")
         let mergedPages = merged.pageCount, mergedFiles = files.count
         await MainActor.run {
+            EntitlementStore.shared.recordUse(.tool)
             AppAnalytics.configure()
             AppAnalytics.toolCompleted(.merge, pageCount: mergedPages, fileCount: mergedFiles, [.source: AnalyticsSource.shortcut.rawValue])
         }
@@ -199,10 +203,14 @@ struct ExtractTextIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        guard await MainActor.run(body: { EntitlementStore.shared.canUse(.tool) }) else {
+            throw IntentError.needsPro
+        }
         guard let pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
         if pdf.isLocked { throw IntentError.locked(file.filename) }
         let text = try PDFExport.text(from: pdf, fallbackOCR: nil)
         await MainActor.run {
+            EntitlementStore.shared.recordUse(.tool)
             AppAnalytics.configure()
             AppAnalytics.log(.appEntry, [.action: "extract_text", .source: AnalyticsSource.shortcut.rawValue])
         }
@@ -218,7 +226,14 @@ struct PageCountIntent: AppIntent {
     var file: IntentFile
 
     func perform() async throws -> some IntentResult & ReturnsValue<Int> {
-        guard let pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
+        guard var pdf = PDFDocument(data: file.data) else { throw IntentError.unreadable(file.filename) }
+        if pdf.isLocked, let url = file.fileURL, let stored = PDFDocument.opened(at: url), !stored.isLocked {
+            pdf = stored
+        }
+        if pdf.isLocked, let password = DocumentPasswordStore.password(for: URL(fileURLWithPath: file.filename)) {
+            _ = pdf.unlock(withPassword: password)
+        }
+        if pdf.isLocked { throw IntentError.locked(file.filename) }
         await MainActor.run {
             AppAnalytics.configure()
             AppAnalytics.log(.appEntry, [.action: "page_count", .source: AnalyticsSource.shortcut.rawValue])
@@ -234,6 +249,7 @@ enum IntentError: Error, CustomLocalizedStringResourceConvertible {
     case unsupported
     case unreadable(String)
     case locked(String)
+    case needsPro
     case failed
 
     var localizedStringResource: LocalizedStringResource {
@@ -242,6 +258,7 @@ enum IntentError: Error, CustomLocalizedStringResourceConvertible {
         case .unsupported: "Only PDFs and images are supported."
         case .unreadable(let name): "\(name) couldn't be read as a PDF."
         case .locked(let name): "\(name) is password protected. Remove the password in PDF Editor first."
+        case .needsPro: "You've used today's free Pro tools. Open PDF Editor to upgrade to Pro, or try again tomorrow."
         case .failed: "The PDF couldn't be created."
         }
     }

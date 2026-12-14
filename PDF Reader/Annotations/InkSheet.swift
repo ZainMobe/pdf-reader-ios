@@ -8,16 +8,18 @@ import UIKit
 /// Renders the target page as a background image and overlays a
 /// `PKCanvasView` of the same dimensions so the user can ink directly over
 /// the page content. On commit, the ink-only drawing (transparent background)
-/// is handed back as a `UIImage` for the host to stamp onto the page.
+/// is handed back as a `UIImage`, with the part of the upright page it covers
+/// as fractions of the page (top-left origin), for the host to stamp.
 struct InkSheet: View {
     let document: Document
     let pageIndex: Int
-    let onCommit: (UIImage) -> Void
+    let onCommit: (UIImage, CGRect) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var canvasView = PKCanvasView()
     @State private var pageImage: UIImage?
     @State private var pageSize: CGSize = .zero
+    @State private var loadFailed = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +33,12 @@ struct InkSheet: View {
                             .frame(width: fit.width, height: fit.height)
                         InkCanvasView(canvasView: $canvasView)
                             .frame(width: fit.width, height: fit.height)
+                    } else if loadFailed {
+                        ContentUnavailableView(
+                            "Couldn't Prepare This Page",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text("The page couldn't be loaded for drawing. Close and try again.")
+                        )
                     } else {
                         ProgressView()
                     }
@@ -60,6 +68,7 @@ struct InkSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { commitAndDismiss() }
                         .compatGlassButtonStyle(prominent: true)
+                        .disabled(pageImage == nil)
                 }
             }
             .task { await renderPage() }
@@ -67,29 +76,38 @@ struct InkSheet: View {
         .trackScreen(.ink)
     }
 
-    /// Renders the page off the main thread. At 2x on a large page this can
-    /// take several seconds; doing it inline froze the sheet mid-presentation.
+    /// Renders the page off the main thread, upright and capped in size, so
+    /// a poster-sized page can't allocate a huge bitmap.
     private func renderPage() async {
         let url = document.fileURL
         let index = pageIndex
         let result: (CGSize, UIImage)? = await Task.detached(priority: .userInitiated) {
             guard
                 let pdf = PDFDocument.opened(at: url),
-                let page = pdf.page(at: index)
+                let page = pdf.page(at: index),
+                let image = page.renderedImage(maxPixelEdge: 2048, scale: 2, box: .cropBox)
             else { return nil }
-            let bounds = page.bounds(for: .cropBox)
-            let scale: CGFloat = 2
-            let renderSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-            return (bounds.size, page.thumbnail(of: renderSize, for: .cropBox))
+            return (page.displaySize(for: .cropBox), image)
         }.value
-        guard let result, !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
+        guard let result else {
+            loadFailed = true
+            return
+        }
         pageSize = result.0
         pageImage = result.1
     }
 
     private func commitAndDismiss() {
-        let drawingBounds = canvasView.drawing.bounds
-        guard !drawingBounds.isEmpty else {
+        let canvasBounds = canvasView.bounds
+        let drawingBounds = canvasView.drawing.bounds.intersection(canvasBounds)
+        guard
+            !drawingBounds.isNull,
+            !drawingBounds.isEmpty,
+            canvasBounds.width > 0,
+            canvasBounds.height > 0
+        else {
+            canvasView.resignFirstResponder()
             dismiss()
             return
         }
@@ -97,15 +115,20 @@ struct InkSheet: View {
         // appearance, so in Dark Mode a black stroke was exported as white:
         // stamped onto a white page it showed up as a pale smear.
         var image = UIImage()
-        let bounds = canvasView.bounds
         let drawing = canvasView.drawing
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = drawing.image(from: bounds, scale: 3.0)
+            image = drawing.image(from: drawingBounds, scale: 3.0)
         }
+        let normalized = CGRect(
+            x: drawingBounds.minX / canvasBounds.width,
+            y: drawingBounds.minY / canvasBounds.height,
+            width: drawingBounds.width / canvasBounds.width,
+            height: drawingBounds.height / canvasBounds.height
+        )
         // Let go of the tool picker before the sheet animates away, so no
         // part of it is left drawn over the Reader's toolbar.
         canvasView.resignFirstResponder()
-        onCommit(image)
+        onCommit(image, normalized)
         dismiss()
     }
 

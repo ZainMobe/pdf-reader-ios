@@ -7,9 +7,9 @@ import UIKit
 /// around, pinch to resize, and rotate with two fingers before stamping it
 /// as a `PDFAnnotation`.
 ///
-/// The host (Reader) receives the final placement as a `CGRect` in PDF page
-/// coordinates plus a rotation in degrees, and stamps the annotation via
-/// `ReaderController.placeSignature`.
+/// The host (Reader) receives the final placement as a `CGRect` in fractions
+/// of the upright page preview (top-left origin) plus a rotation in degrees,
+/// and stamps the annotation via `ReaderController.placeSignature`.
 struct SignaturePlacementSheet: View {
     let document: Document
     let pageIndex: Int
@@ -20,6 +20,7 @@ struct SignaturePlacementSheet: View {
     @State private var pageImage: UIImage?
     @State private var pageSize: CGSize = .zero
     @State private var didLoadPage = false
+    @State private var loadFailed = false
 
     /// Position + size + rotation are stored separately from the live gesture
     /// values so we can commit them on end while still rendering smoothly
@@ -67,6 +68,12 @@ struct SignaturePlacementSheet: View {
                             .frame(width: fit.width, height: fit.height)
                             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                         signatureOverlay(in: pageRect)
+                    } else if loadFailed {
+                        ContentUnavailableView(
+                            "Couldn't Prepare This Page",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text("The page couldn't be loaded for placing a signature. Close and try again.")
+                        )
                     } else {
                         VStack(spacing: DesignSystem.Spacing.m) {
                             ProgressView()
@@ -231,53 +238,45 @@ struct SignaturePlacementSheet: View {
     /// Loads the PDF and renders the target page on a background priority
     /// task. The placement preview only needs to be readable, not crisp —
     /// the actual signature is rendered at vector quality on commit — so
-    /// we render at native 72 DPI (scale 1.0). At scale 2 on a large PDF
-    /// this could take 5-8 seconds and froze the sheet in a "blank" state.
+    /// the render is upright and capped in size. An uncapped render of a
+    /// large PDF could take seconds and allocate hundreds of megabytes.
     private func renderPage() async {
         let url = document.fileURL
         let idx = pageIndex
-        let result: (CGSize, UIImage?)? = await Task.detached(priority: .userInitiated) {
+        let result: (CGSize, UIImage)? = await Task.detached(priority: .userInitiated) {
             guard
                 let pdf = PDFDocument.opened(at: url),
-                let page = pdf.page(at: idx)
+                let page = pdf.page(at: idx),
+                let image = page.renderedImage(maxPixelEdge: 2048, scale: 2, box: .cropBox)
             else { return nil }
-            let bounds = page.bounds(for: .cropBox)
-            let image = page.thumbnail(of: bounds.size, for: .cropBox)
-            return (bounds.size, image)
+            return (page.displaySize(for: .cropBox), image)
         }.value
+        guard !Task.isCancelled else { return }
 
         if let result {
             pageSize = result.0
             pageImage = result.1
             didLoadPage = true
+        } else {
+            loadFailed = true
         }
     }
 
     private func commit() {
-        guard
-            let pdf = PDFDocument.opened(at: document.fileURL),
-            let page = pdf.page(at: pageIndex)
-        else {
+        guard pageSize.width > 0, pageSize.height > 0 else {
             dismiss()
             return
         }
-        let bounds = page.bounds(for: .mediaBox)
-        let sigWidth = bounds.width * widthNorm
-        let sigHeight = sigWidth * aspect
-
-        // Normalized Y is top-down; PDF page space is bottom-up.
-        let centerX = bounds.width * centerXNorm
-        let centerYFromTop = bounds.height * centerYNorm
-        let centerYFromBottom = bounds.height - centerYFromTop
-
-        let placedBounds = CGRect(
-            x: centerX - sigWidth / 2,
-            y: centerYFromBottom - sigHeight / 2,
-            width: sigWidth,
-            height: sigHeight
+        let width = widthNorm
+        let height = widthNorm * aspect * pageSize.width / pageSize.height
+        let placed = CGRect(
+            x: centerXNorm - width / 2,
+            y: centerYNorm - height / 2,
+            width: width,
+            height: height
         )
         Haptics.impact(.medium)
-        onPlace(placedBounds, rotationDegrees)
+        onPlace(placed, rotationDegrees)
         dismiss()
     }
 

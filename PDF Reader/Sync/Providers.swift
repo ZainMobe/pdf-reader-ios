@@ -33,7 +33,11 @@ struct OneDriveProvider: CloudStorageProvider {
 }
 
 enum AvailableProviders {
-    static let all: [any CloudStorageProvider] = [
-        ICloudProvider(),
-    ]
+    static var all: [any CloudStorageProvider] {
+        var providers: [any CloudStorageProvider] = [ICloudProvider()]
+        if DropboxAuthManager.shared.isConfigured {
+            providers.append(DropboxProvider())
+        }
+        return providers
+    }
 }

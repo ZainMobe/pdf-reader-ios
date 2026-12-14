@@ -20,6 +20,7 @@ struct AIAssistantView: View {
 
     @State private var showingPaywall = false
     @State private var showingAskLibrary = false
+    @State private var consentDeferred = false
 
     // Sequential-sheet plumbing. SwiftUI can't present a second sheet while
     // the first is still dismissing, so each picker captures into an
@@ -82,7 +83,21 @@ struct AIAssistantView: View {
         case .ready:
             hub
         case .needsCloudConsent:
-            CloudAIConsentView(onAllow: {})
+            if consentDeferred {
+                VStack(spacing: DesignSystem.Spacing.l) {
+                    ContentUnavailableView(
+                        "Cloud AI Is Off",
+                        systemImage: "cloud",
+                        description: Text("You can still search your library. Allow Cloud AI to get summaries, chat and written answers.")
+                    )
+                    Button("Allow Cloud AI") { consentDeferred = false }
+                        .compatGlassButtonStyle(prominent: true)
+                    askLibraryCard
+                }
+                .padding(DesignSystem.Spacing.l)
+            } else {
+                CloudAIConsentView(onAllow: {}, onDecline: { consentDeferred = true })
+            }
         case .onDeviceUnavailable(.deviceNotEligible), .onDeviceUnavailable(.osTooOld), .unavailable:
             unavailable(
                 "AI features need Apple Intelligence, which isn't supported on this device.",
@@ -170,7 +185,7 @@ struct AIAssistantView: View {
     private var askLibraryCard: some View {
         Button {
             AppAnalytics.log(.aiActionTapped, [.aiAction: AnalyticsAIAction.askLibrary.rawValue, .source: AnalyticsSource.aiTab.rawValue])
-            if entitlements.unlock(.aiAction) {
+            if !AIEngine.availability().isReady || entitlements.canUse(.aiAction) {
                 showingAskLibrary = true
             } else {
                 showingPaywall = true
@@ -276,18 +291,22 @@ struct AIAssistantView: View {
             .tracking(0.4)
     }
 
-    private func unavailable(_ message: String, systemImage: String) -> some View {
-        ContentUnavailableView(
-            "AI Unavailable",
-            systemImage: systemImage,
-            description: Text(message)
-        )
+    private func unavailable(_ message: LocalizedStringKey, systemImage: String) -> some View {
+        VStack(spacing: DesignSystem.Spacing.l) {
+            ContentUnavailableView(
+                "AI Unavailable",
+                systemImage: systemImage,
+                description: Text(message)
+            )
+            askLibraryCard
+        }
+        .padding(DesignSystem.Spacing.l)
     }
 
     // MARK: - Routing
 
-    /// Pickers are free to open and cancel; the free-tier use is charged in
-    /// `launch(_:)` once a document and an action have both been chosen.
+    /// Pickers are free to open and cancel; the free-tier use is recorded by
+    /// the AI sheet once it delivers a result.
     private func tap(action: AIAction) {
         Haptics.impact(.light)
         AppAnalytics.log(.aiActionTapped, [.aiAction: action.analyticsAction.rawValue, .source: "ai_tab_action"])
@@ -323,13 +342,10 @@ struct AIAssistantView: View {
     }
 
     private func launch(_ launch: PendingLaunch) {
-        // Auto-Fill charges on Apply (see FormFillSheet); the others start
-        // generating as soon as their sheet opens.
-        if launch.action != .autoFill {
-            guard entitlements.unlock(.aiAction) else {
-                showingPaywall = true
-                return
-            }
+        // Each AI sheet records its own use when it delivers a result.
+        guard entitlements.canUse(.aiAction) else {
+            showingPaywall = true
+            return
         }
         pendingLaunch = launch
     }

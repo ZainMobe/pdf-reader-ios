@@ -112,11 +112,11 @@ struct ProfileEditorView: View {
         }
         .onChange(of: emailDraft) { _, typed in
             let trimmed = typed.trimmingCharacters(in: .whitespaces)
-            email = (trimmed.isEmpty || Self.isValidEmail(trimmed)) ? trimmed : ""
+            if trimmed.isEmpty || Self.isValidEmail(trimmed) { email = trimmed }
         }
         .onChange(of: phoneDraft) { _, typed in
             let trimmed = typed.trimmingCharacters(in: .whitespaces)
-            phone = (trimmed.isEmpty || Self.isValidPhone(trimmed)) ? trimmed : ""
+            if trimmed.isEmpty || Self.isValidPhone(trimmed) { phone = trimmed }
         }
         .trackScreen(.profileEditor)
         .onDisappear {

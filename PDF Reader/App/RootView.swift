@@ -31,6 +31,7 @@ struct RootView: View {
     /// Action that arrived while onboarding is covering the screen; replayed
     /// once onboarding finishes so a cold-launch Quick Action isn't dropped.
     @State private var actionAfterOnboarding: IncomingFileRouter.AppAction?
+    @State private var isStorageReady = DocumentStorage.isStorageReady
 
     private let incomingRouter = IncomingFileRouter.shared
 
@@ -82,11 +83,13 @@ struct RootView: View {
         }
         // Quick Actions, Shortcuts, widgets and pdfeditor:// links.
         .onChange(of: incomingRouter.pendingAction) { _, action in
-            guard let action else { return }
+            guard isStorageReady, let action else { return }
             incomingRouter.pendingAction = nil
             perform(action)
         }
-        .onAppear {
+        .task {
+            await DocumentStorage.bootstrapStorage()
+            isStorageReady = true
             if let action = incomingRouter.pendingAction {
                 incomingRouter.pendingAction = nil
                 perform(action)
@@ -182,7 +185,7 @@ struct RootView: View {
             askLibraryQuery = query
             // Same metering as the in-app entry points: free users get their
             // daily allowance, and see the paywall (not nothing) when it's gone.
-            if EntitlementStore.shared.unlock(.aiAction) {
+            if EntitlementStore.shared.canUse(.aiAction) {
                 showingAskLibrary = true
             } else {
                 paywallSource = .deepLink

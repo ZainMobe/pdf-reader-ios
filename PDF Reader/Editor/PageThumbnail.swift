@@ -46,8 +46,12 @@ struct PageThumbnail: View {
                 return
             }
             let targetSize = size
+            guard let snapshot = page.copy() as? PDFPage else {
+                image = page.thumbnail(of: targetSize, for: .cropBox)
+                return
+            }
             let rendered = await Task.detached(priority: .userInitiated) {
-                page.thumbnail(of: targetSize, for: .cropBox)
+                snapshot.thumbnail(of: targetSize, for: .cropBox)
             }.value
             guard !Task.isCancelled else { return }
             image = rendered

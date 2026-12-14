@@ -14,25 +14,25 @@ struct SubscriptionTier: Identifiable, Hashable {
 extension SubscriptionTier {
     static let monthly = SubscriptionTier(
         id: "com.wappltd.pdf.pro.monthly",
-        displayName: "Monthly",
+        displayName: String(localized: "Monthly"),
         priceText: "$4.99",
-        billingDescription: "Billed monthly",
+        billingDescription: String(localized: "Billed monthly"),
         isPopular: false
     )
 
     static let yearly = SubscriptionTier(
         id: "com.wappltd.pdf.pro.yearly",
-        displayName: "Annual",
+        displayName: String(localized: "Annual"),
         priceText: "$39.99",
-        billingDescription: "Save 33% · Billed yearly",
+        billingDescription: String(localized: "Save 33% · Billed yearly"),
         isPopular: true
     )
 
     static let lifetime = SubscriptionTier(
         id: "com.wappltd.pdf.pro.lifetime",
-        displayName: "Lifetime",
+        displayName: String(localized: "Lifetime"),
         priceText: "$99.99",
-        billingDescription: "One-time purchase",
+        billingDescription: String(localized: "One-time purchase"),
         isPopular: false
     )
 

@@ -7,7 +7,8 @@ struct ClaudeAI: AIGenerator {
     static let defaultModel = "claude-haiku-5-5"
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     static let apiVersion = "2023-06-01"
-    static let maxOutputTokens = 2_048
+    static let maxOutputTokens = 16_000
+    static let maxAttempts = 3
 
     let backend: AIBackend = .cloud
     let apiKey: String
@@ -36,6 +37,9 @@ struct ClaudeAI: AIGenerator {
                              stream: false, cacheSystem: false, tool: nil)
         let json = try await Self.send(body: body, apiKey: apiKey)
         if let reason = json["stop_reason"] as? String, reason == "refusal" { throw AIError.refused }
+        if let reason = json["stop_reason"] as? String, reason == "max_tokens" {
+            claudeLog.error("reply hit max_tokens")
+        }
         return Self.text(from: json)
     }
 
@@ -53,7 +57,15 @@ struct ClaudeAI: AIGenerator {
         ]
         let body = Self.body(model: model, system: instructions, turns: [Turn(role: "user", text: prompt)],
                              stream: false, cacheSystem: false, tool: tool)
-        let json = try await Self.send(body: body, apiKey: apiKey)
+        let json: [String: Any]
+        do {
+            json = try await Self.send(body: body, apiKey: apiKey)
+        } catch AIError.server(let status, let message) where status == 400
+            && message.localizedCaseInsensitiveContains("tool_choice") {
+            let fallback = Self.body(model: model, system: instructions, turns: [Turn(role: "user", text: prompt)],
+                                     stream: false, cacheSystem: false, tool: tool, forceTool: false)
+            json = try await Self.send(body: fallback, apiKey: apiKey)
+        }
         if let reason = json["stop_reason"] as? String, reason == "refusal" { throw AIError.refused }
         guard let blocks = json["content"] as? [[String: Any]],
               let block = blocks.first(where: { ($0["type"] as? String) == "tool_use" }),
@@ -74,7 +86,7 @@ struct ClaudeAI: AIGenerator {
     }
 
     static func body(model: String, system: String, turns: [Turn], stream: Bool, cacheSystem: Bool,
-                     tool: [String: Any]?) -> [String: Any] {
+                     tool: [String: Any]?, forceTool: Bool = true) -> [String: Any] {
         var systemBlock: [String: Any] = ["type": "text", "text": system]
         if cacheSystem { systemBlock["cache_control"] = ["type": "ephemeral"] }
         var body: [String: Any] = [
@@ -86,7 +98,9 @@ struct ClaudeAI: AIGenerator {
         ]
         if let tool {
             body["tools"] = [tool]
-            body["tool_choice"] = ["type": "tool", "name": tool["name"] ?? "record"]
+            body["tool_choice"] = forceTool
+                ? ["type": "tool", "name": tool["name"] ?? "record"]
+                : ["type": "auto"]
         }
         return body
     }
@@ -108,11 +122,12 @@ struct ClaudeAI: AIGenerator {
             attempt += 1
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let http = response as? HTTPURLResponse
+                let status = http?.statusCode ?? 0
                 guard (200..<300).contains(status) else {
                     let error = apiError(status: status, data: data)
-                    if attempt == 1, case .busy = error {
-                        try await Task.sleep(for: .seconds(1.5))
+                    if attempt < maxAttempts, isRetryable(error) {
+                        try await Task.sleep(for: .seconds(retryDelay(attempt: attempt, response: http)))
                         continue
                     }
                     throw error
@@ -126,8 +141,48 @@ struct ClaudeAI: AIGenerator {
             } catch let error as AIError {
                 throw error
             } catch {
-                throw AIError.from(error)
+                let mapped = AIError.from(error)
+                if attempt < maxAttempts, case .network = mapped {
+                    try await Task.sleep(for: .seconds(retryDelay(attempt: attempt, response: nil)))
+                    continue
+                }
+                throw mapped
             }
+        }
+    }
+
+    static func isRetryable(_ error: AIError) -> Bool {
+        switch error {
+        case .busy: return true
+        case .server(let status, _): return status >= 500
+        default: return false
+        }
+    }
+
+    static func retryDelay(attempt: Int, response: HTTPURLResponse?) -> Double {
+        if let raw = response?.value(forHTTPHeaderField: "retry-after"),
+           let seconds = Double(raw.trimmingCharacters(in: .whitespaces)), seconds >= 0 {
+            return min(seconds, 20)
+        }
+        return min(pow(2, Double(attempt)), 16) + Double.random(in: 0...0.5)
+    }
+
+    static func openStream(request: URLRequest) async throws -> URLSession.AsyncBytes {
+        var attempt = 0
+        while true {
+            attempt += 1
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
+            if (200..<300).contains(status) { return bytes }
+            var raw = Data()
+            for try await byte in bytes { raw.append(byte) }
+            let error = apiError(status: status, data: raw)
+            if attempt < maxAttempts, isRetryable(error) {
+                try await Task.sleep(for: .seconds(retryDelay(attempt: attempt, response: http)))
+                continue
+            }
+            throw error
         }
     }
 
@@ -138,13 +193,7 @@ struct ClaudeAI: AIGenerator {
                 var accumulated = ""
                 do {
                     let request = try makeRequest(body: body, apiKey: apiKey, timeout: 180)
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    guard (200..<300).contains(status) else {
-                        var raw = Data()
-                        for try await byte in bytes { raw.append(byte) }
-                        throw apiError(status: status, data: raw)
-                    }
+                    let bytes = try await openStream(request: request)
                     var stopReason: String?
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
@@ -175,7 +224,12 @@ struct ClaudeAI: AIGenerator {
                         }
                     }
                     if stopReason == "refusal", accumulated.isEmpty { throw AIError.refused }
-                    onComplete?(accumulated)
+                    let reply = accumulated
+                    if stopReason == "max_tokens" {
+                        accumulated += "\n\n" + String(localized: "(answer cut short)")
+                        continuation.yield(accumulated)
+                    }
+                    onComplete?(reply)
                     continuation.finish()
                 } catch is CancellationError {
                     if !accumulated.isEmpty { onComplete?(accumulated) }

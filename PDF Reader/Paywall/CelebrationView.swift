@@ -116,7 +116,7 @@ struct CelebrationView: View {
 
 #Preview {
     CelebrationView(
-        title: "You're Pro!",
-        subtitle: "Every Pro feature is now unlocked.\nEnjoy your free trial."
+        title: String(localized: "You're Pro!"),
+        subtitle: String(localized: "Every Pro feature is now unlocked.\nEnjoy your free trial.")
     ) {}
 }

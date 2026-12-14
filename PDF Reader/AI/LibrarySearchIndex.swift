@@ -1,10 +1,13 @@
 import Foundation
 import NaturalLanguage
+import PDFKit
 
 /// Passage-level retrieval across every document in the Library.
 ///
-/// Documents already carry their full text in `Document.ocrText` (embedded
-/// text for imports, OCR for scans). This index splits that text into
+/// Documents carry their full text in `Document.ocrText` (embedded text for
+/// imports, OCR for scans) or, for encrypted PDFs, in `LockedTextStore`.
+/// Text is read page by page from the PDF when it has a text layer, so each
+/// passage knows the page it starts on. This index splits that text into
 /// overlapping passages, scores them with BM25 for a query, and optionally
 /// re-ranks the top candidates with on-device sentence embeddings. It is
 /// what lets "Ask your Library" answer with citations instead of guessing.
@@ -20,6 +23,7 @@ actor LibrarySearchIndex {
         let id: UUID
         let title: String
         let text: String
+        let url: URL
     }
 
     struct Passage: Sendable {
@@ -27,6 +31,7 @@ actor LibrarySearchIndex {
         let documentTitle: String
         /// Ordinal within the document, for stable citation ids.
         let ordinal: Int
+        let pageIndex: Int?
         let text: String
         let tokens: [String]
         let termFrequency: [String: Int]
@@ -37,6 +42,7 @@ actor LibrarySearchIndex {
         let documentID: UUID
         let documentTitle: String
         let ordinal: Int
+        let pageIndex: Int?
         let text: String
         var score: Double
     }
@@ -113,7 +119,8 @@ actor LibrarySearchIndex {
             }
             if score > 0 {
                 scored.append(Hit(documentID: passage.documentID, documentTitle: passage.documentTitle,
-                                  ordinal: passage.ordinal, text: passage.text, score: score))
+                                  ordinal: passage.ordinal, pageIndex: passage.pageIndex,
+                                  text: passage.text, score: score))
             }
         }
         scored.sort { $0.score > $1.score }
@@ -137,11 +144,37 @@ actor LibrarySearchIndex {
 
     // MARK: - Chunking
 
-    private static func chunk(_ snap: Snapshot) -> [Passage] {
-        let normalized = snap.text
+    private static func words(in text: String) -> [String] {
+        text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\u{0C}", with: "\n")
-        let words = normalized.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).map(String.init)
+            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+            .map(String.init)
+    }
+
+    private static func pageTexts(at url: URL) -> [String]? {
+        guard let pdf = PDFDocument.opened(at: url), !pdf.isLocked, pdf.pageCount > 0 else { return nil }
+        var pages: [String] = []
+        for index in 0..<pdf.pageCount {
+            pages.append(pdf.page(at: index)?.string ?? "")
+        }
+        guard pages.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
+        return pages
+    }
+
+    private static func chunk(_ snap: Snapshot) -> [Passage] {
+        var words: [String] = []
+        var wordPages: [Int?] = []
+        if let pages = pageTexts(at: snap.url) {
+            for (index, page) in pages.enumerated() {
+                let pageWords = Self.words(in: page)
+                words.append(contentsOf: pageWords)
+                wordPages.append(contentsOf: Array(repeating: index, count: pageWords.count))
+            }
+        } else {
+            words = Self.words(in: snap.text)
+            wordPages = Array(repeating: nil, count: words.count)
+        }
         guard !words.isEmpty else { return [] }
 
         let size = 110, overlap = 30
@@ -156,7 +189,7 @@ actor LibrarySearchIndex {
             var tf: [String: Int] = [:]
             for t in tokens { tf[t, default: 0] += 1 }
             passages.append(Passage(documentID: snap.id, documentTitle: snap.title, ordinal: ordinal,
-                                    text: text, tokens: tokens, termFrequency: tf))
+                                    pageIndex: wordPages[start], text: text, tokens: tokens, termFrequency: tf))
             ordinal += 1
             if end == words.count { break }
             start += size - overlap

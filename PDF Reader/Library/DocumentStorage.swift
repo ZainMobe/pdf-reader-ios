@@ -24,7 +24,8 @@ enum DocumentStorage {
 
     private static let stateLock = NSLock()
     nonisolated(unsafe) private static var resolvedICloudDirectory: URL?
-    nonisolated(unsafe) private static var didStartBootstrap = false
+    private static var bootstrapTask: Task<Void, Never>?
+    static private(set) var isStorageReady = false
 
     /// Active directory for PDF reads and writes. Returns iCloud once
     /// bootstrap has resolved the ubiquity container, otherwise the local
@@ -33,6 +34,26 @@ enum DocumentStorage {
         stateLock.lock()
         defer { stateLock.unlock() }
         return resolvedICloudDirectory ?? localPDFDirectory
+    }
+
+    static func fileURL(for filename: String) -> URL {
+        let icloud = stateLock.withLock { resolvedICloudDirectory }
+        guard let icloud else { return localPDFDirectory.appending(path: filename) }
+        let primary = icloud.appending(path: filename)
+        if !FileManager.default.fileExists(atPath: primary.path) {
+            let local = localPDFDirectory.appending(path: filename)
+            if FileManager.default.fileExists(atPath: local.path) { return local }
+        }
+        return primary
+    }
+
+    nonisolated static func isLocallyAvailable(_ url: URL) -> Bool {
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        if let values = try? url.resourceValues(forKeys: keys), values.isUbiquitousItem == true {
+            let status = values.ubiquitousItemDownloadingStatus
+            return status == .current || status == .downloaded
+        }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     /// True when PDFs are being written to iCloud Drive. UI can surface
@@ -45,16 +66,23 @@ enum DocumentStorage {
 
     /// Resolves the iCloud container on a background thread, publishes it
     /// as the active directory, and migrates any pre-iCloud local PDFs into
-    /// it. Idempotent; only the first call does work. Must be called once
-    /// at app startup before any iCloud-aware UI runs.
+    /// it. Idempotent; only the first call does work, and every caller
+    /// waits until that work has finished. Must be called once at app
+    /// startup before any iCloud-aware UI runs.
     static func bootstrapStorage() async {
-        let shouldRun = stateLock.withLock { () -> Bool in
-            if didStartBootstrap { return false }
-            didStartBootstrap = true
-            return true
+        if let bootstrapTask {
+            await bootstrapTask.value
+            return
         }
-        guard shouldRun else { return }
+        let task = Task {
+            await resolveStorage()
+            isStorageReady = true
+        }
+        bootstrapTask = task
+        await task.value
+    }
 
+    private static func resolveStorage() async {
         // The identity-token probe is cheap; the container URL resolution is
         // not. Both are off the main thread for safety.
         let icloud = await Task.detached(priority: .userInitiated) { () -> URL? in
@@ -109,6 +137,7 @@ enum DocumentStorage {
         try? FileManager.default.removeItem(at: url)
         // Don't leave the document's password behind in the Keychain.
         DocumentPasswordStore.remove(for: url)
+        LockedTextStore.remove(for: url)
     }
 
     /// Moves per-document reading state (bookmarks, last page, last opened)
@@ -125,6 +154,20 @@ enum DocumentStorage {
         }
         replacement.lastPageIndex = min(source.lastPageIndex, max(0, replacement.pageCount - 1))
         replacement.lastOpenedAt = source.lastOpenedAt
+
+        let sourceURL = source.fileURL
+        let replacementURL = replacement.fileURL
+        guard PDFDocument(url: replacementURL)?.isEncrypted == true else { return }
+        if !DocumentPasswordStore.hasPassword(for: replacementURL),
+           DocumentPasswordStore.ownerSecret(for: replacementURL) == nil {
+            DocumentPasswordStore.moveSecrets(from: sourceURL, to: replacementURL)
+        }
+        if LockedTextStore.text(for: replacementURL) == nil,
+           let text = replacement.ocrText ?? source.ocrText ?? LockedTextStore.text(for: sourceURL),
+           !text.isEmpty {
+            LockedTextStore.store(text, for: replacementURL)
+        }
+        replacement.ocrText = nil
     }
 
     /// Copies the file at `sourceURL` into the app's PDF storage and inserts a
@@ -133,6 +176,11 @@ enum DocumentStorage {
     static func importPDF(from sourceURL: URL, into context: ModelContext) throws -> Document {
         let didStart = sourceURL.startAccessingSecurityScopedResource()
         defer { if didStart { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        guard PDFDocument(url: sourceURL) != nil else { throw ImportError.notReadable }
+        if let duplicate = existingLocalDuplicate(of: sourceURL, in: context) {
+            return duplicate
+        }
 
         let id = UUID()
         let filename = "\(id.uuidString).pdf"
@@ -148,7 +196,7 @@ enum DocumentStorage {
             .attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
         let pdfDocument = PDFDocument.opened(at: destinationURL)
         let pageCount = pdfDocument?.pageCount ?? 0
-        let title = sourceURL.deletingPathExtension().lastPathComponent
+        let title = sanitizedTitle(sourceURL.deletingPathExtension().lastPathComponent)
 
         let document = Document(
             id: id,
@@ -175,19 +223,12 @@ enum DocumentStorage {
         let url = document.fileURL
         let id = document.id
         Task {
-            let result = await Task.detached(priority: .utility) { () -> (text: String?, thumbnail: Data?) in
-                var text: String?
-                if let pdf = PDFDocument.opened(at: url), !pdf.isLocked, let body = pdf.string,
-                   !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    text = body
-                }
-                return (text, ThumbnailGenerator.persistableThumbnailData(at: url))
+            let result = await Task.detached(priority: .utility) { () -> (extraction: SearchableTextBackfill.TextExtraction, thumbnail: Data?) in
+                (SearchableTextBackfill.extract(at: url), ThumbnailGenerator.persistableThumbnailData(at: url))
             }.value
             // The document may have been deleted while this was running.
             guard document.modelContext != nil, !document.isDeleted else { return }
-            if document.ocrText == nil, let text = result.text {
-                document.ocrText = text
-            }
+            SearchableTextBackfill.apply(result.extraction, to: document, url: url)
             if let thumbnail = result.thumbnail {
                 document.thumbnailData = thumbnail
                 ThumbnailCache.shared.invalidate(id)
@@ -278,38 +319,129 @@ enum DocumentStorage {
 @MainActor
 enum SearchableTextBackfill {
     private static var didRun = false
+    private static let attemptsKey = "library.textIndexAttempts"
+
+    nonisolated struct TextExtraction: Sendable {
+        var text: String?
+        var isEncrypted: Bool
+        var isLocked: Bool
+        var isReadable: Bool
+    }
 
     static func runIfNeeded(in context: ModelContext) async {
         guard !didRun else { return }
         didRun = true
+
+        await LockedTextMigration.runIfNeeded(in: context)
 
         let descriptor = FetchDescriptor<Document>(
             predicate: #Predicate { $0.ocrText == nil }
         )
         guard let pending = try? context.fetch(descriptor), !pending.isEmpty else { return }
 
+        var attempted = attemptedKeys()
         for document in pending {
-            if Task.isCancelled { return }
+            if Task.isCancelled { break }
+            let key = attemptKey(for: document)
+            if attempted.contains(key) { continue }
             let url = document.fileURL
             await DocumentStorage.ensureDownloaded(at: url)
-            let extracted = await Task.detached(priority: .utility) {
-                extractText(at: url)
+            guard DocumentStorage.isLocallyAvailable(url) else { continue }
+            let extraction = await Task.detached(priority: .utility) {
+                extract(at: url)
             }.value
-            if let extracted {
-                document.ocrText = extracted
+            guard document.modelContext != nil, !document.isDeleted else { continue }
+            if store(extraction, in: document, url: url) {
+                attempted.insert(key)
             }
             await Task.yield()
         }
+        UserDefaults.standard.set(Array(attempted), forKey: attemptsKey)
     }
 
-    nonisolated private static func extractText(at url: URL) -> String? {
-        guard
-            let pdf = PDFDocument.opened(at: url),
-            !pdf.isLocked,
-            let body = pdf.string,
-            !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return body
+    static func apply(_ extraction: TextExtraction, to document: Document, url: URL) {
+        guard store(extraction, in: document, url: url) else { return }
+        var attempted = attemptedKeys()
+        attempted.insert(attemptKey(for: document))
+        UserDefaults.standard.set(Array(attempted), forKey: attemptsKey)
+    }
+
+    private static func store(_ extraction: TextExtraction, in document: Document, url: URL) -> Bool {
+        if extraction.isEncrypted {
+            if let existing = document.ocrText {
+                if !existing.isEmpty, LockedTextStore.text(for: url) == nil {
+                    LockedTextStore.store(existing, for: url)
+                }
+                document.ocrText = nil
+            }
+            guard let text = extraction.text else { return !extraction.isLocked }
+            LockedTextStore.store(text, for: url)
+            return true
+        }
+        if let text = extraction.text {
+            if document.ocrText == nil { document.ocrText = text }
+            return false
+        }
+        return true
+    }
+
+    private static func attemptKey(for document: Document) -> String {
+        "\(document.id.uuidString)-\(document.fileSize)"
+    }
+
+    private static func attemptedKeys() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: attemptsKey) ?? [])
+    }
+
+    nonisolated static func extract(at url: URL) -> TextExtraction {
+        guard let pdf = PDFDocument.opened(at: url) else {
+            return TextExtraction(text: nil, isEncrypted: false, isLocked: false, isReadable: false)
+        }
+        let encrypted = pdf.isEncrypted
+        guard !pdf.isLocked else {
+            return TextExtraction(text: nil, isEncrypted: encrypted, isLocked: true, isReadable: true)
+        }
+        var text: String?
+        if let body = pdf.string, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text = body
+        }
+        return TextExtraction(text: text, isEncrypted: encrypted, isLocked: false, isReadable: true)
+    }
+}
+
+@MainActor
+enum LockedTextMigration {
+    private static let doneKey = "library.lockedTextMigration.v1"
+
+    static func runIfNeeded(in context: ModelContext) async {
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+        let descriptor = FetchDescriptor<Document>(
+            predicate: #Predicate { $0.ocrText != nil }
+        )
+        guard let candidates = try? context.fetch(descriptor) else { return }
+
+        var complete = true
+        for document in candidates {
+            if Task.isCancelled { return }
+            let url = document.fileURL
+            let encrypted = await Task.detached(priority: .utility) { () -> Bool? in
+                guard DocumentStorage.isLocallyAvailable(url) else { return nil }
+                return PDFDocument(url: url)?.isEncrypted ?? false
+            }.value
+            guard let encrypted else {
+                complete = false
+                continue
+            }
+            guard encrypted, document.modelContext != nil, !document.isDeleted else { continue }
+            if let text = document.ocrText, !text.isEmpty, LockedTextStore.text(for: url) == nil {
+                LockedTextStore.store(text, for: url)
+            }
+            document.ocrText = nil
+        }
+        try? context.save()
+        if complete {
+            UserDefaults.standard.set(true, forKey: doneKey)
+        }
     }
 }
 

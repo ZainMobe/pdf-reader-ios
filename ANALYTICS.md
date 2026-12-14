@@ -33,7 +33,7 @@ Without `GoogleService-Info.plist` the app runs normally and analytics is a sile
 
 - No document titles, file names, search text, chat messages, extracted values or form values are ever logged. Only categories, counts and buckets.
 - Ad storage, ad user data and ad personalisation consent are denied. No IDFA, no App Tracking Transparency prompt needed.
-- Settings > Privacy > Share Usage Analytics lets people turn collection off.
+- Collection is on by default and the onboarding privacy page says so. Settings > Privacy > Share Usage Analytics turns off both Firebase Analytics and Crashlytics: `AppAnalytics.isCollectionEnabled` calls `Analytics.setAnalyticsCollectionEnabled` and `Crashlytics.setCrashlyticsCollectionEnabled`, deletes unsent crash reports, and every event, screen, user property, Crashlytics log, custom key and non-fatal returns early while it is off.
 
 ## The report that answers "what do people use most"
 
@@ -54,7 +54,7 @@ Other useful explorations:
 
 - **Where sessions end**: `session_ended` with rows = `last_screen`, values = Event count. A screen that ends far more sessions than it gets views is where people give up. Add `is_pro` to compare free vs paid.
 - **Paywall dismissals**: `paywall_closed` with `purchased` = 0, broken down by `source`, `trigger` and `plan` (the plan selected when they left). `seconds` shows whether they read it or bounced. `paywall_load_failed` shows when no prices could be shown at all.
-- **Purchase errors**: `purchase_failed` by `error_type` (`billing.*` on Android, `RevenueCat.ErrorCode.*` on iOS, `entitlement_inactive` when the store charged but Pro didn't unlock). `purchase_cancelled` is the user backing out of the store sheet.
+- **Purchase errors**: `purchase_failed` by `error_type` (`billing.*` on Android, `RevenueCat.ErrorCode.*` on iOS, `entitlement_inactive` when the store charged but Pro didn't unlock). `purchase_cancelled` is the user backing out of the store sheet. `purchase_pending` is a purchase waiting for approval (Ask to Buy, SCA); it is not a failure.
 - **Subscription churn**: `subscription_cancelled` (auto-renew turned off), `subscription_expired` (`kind` = not_renewed or billing_issue), `subscription_billing_issue`, `subscription_reactivated`, `trial_converted`. Detected when the app next talks to RevenueCat, so they appear on the user's next launch. The `subscription_state` user property (never, trial, trial_cancelled, active, cancelled, billing_issue, lifetime, lapsed) splits any report by where users are in that lifecycle.
 - **Failures**: every `*_failed` event by `error_type` — `tool_failed`, `ai_failed`, `import_failed`, `document_open_failed`, `scan_failed`, `save_failed` (autosave couldn't write), `cloud_sync_failed`. The same failures appear in Crashlytics as non-fatals with full context.
 - **Retention**: Firebase Analytics > Retention, and Audiences built on `subscription_state` or on users with `ai_failed` / `save_failed`.
@@ -89,7 +89,7 @@ Other useful explorations:
 | `cloud_ai_consent` | Cloud AI consent sheet answered | `granted` |
 | `paywall_viewed` / `paywall_closed` | Paywall | `source`, `trigger`, `seconds`, `purchased` |
 | `paywall_plan_selected` | Plan tapped | `plan` |
-| `purchase_started` / `purchase_completed` / `purchase_cancelled` / `purchase_failed` | Purchase flow | `plan`, `has_trial`, `source`, `trigger`, `value`, `currency`, `error_type` |
+| `purchase_started` / `purchase_completed` / `purchase_cancelled` / `purchase_pending` / `purchase_failed` | Purchase flow | `plan`, `has_trial`, `source`, `trigger`, `value`, `currency`, `error_type` |
 | `restore_completed` | Restore Purchases | `success` |
 | `free_limit_reached` / `free_use_consumed` | Free tier metering | `pro_feature`, `remaining` |
 | `upgrade_banner_tapped` / `upgrade_banner_dismissed` | Library upsell banner | |

@@ -23,7 +23,7 @@ struct PDFKitView: UIViewRepresentable {
     var theme: ReaderTheme = .light
     /// Called on Apple Pencil double-tap or squeeze (Pencil Pro).
     var onPencilAction: (() -> Void)? = nil
-    /// Called when the user taps a sticky note or a text box they added.
+    /// Called when the user taps a note, text box, markup, ink or stamp.
     var onAnnotationTapped: ((PDFAnnotation) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(onPencilAction: onPencilAction) }
@@ -146,13 +146,17 @@ struct PDFKitView: UIViewRepresentable {
             view.addGestureRecognizer(drag)
         }
 
-        private func editableAnnotation(at location: CGPoint, in view: PDFView) -> PDFAnnotation? {
+        private func userAnnotation(at location: CGPoint, in view: PDFView, movableOnly: Bool) -> PDFAnnotation? {
             guard let page = view.page(for: location, nearest: false) else { return nil }
             let point = view.convert(location, to: page)
             // A small icon is hard to hit when the page is zoomed out, so the
             // target grows to keep roughly a fingertip of slack on screen.
             let slop = 12 / max(view.scaleFactor, 0.1)
-            for annotation in page.annotations.reversed() where ReaderController.isUserEditable(annotation) {
+            for annotation in page.annotations.reversed() {
+                let eligible = movableOnly
+                    ? ReaderController.isUserEditable(annotation)
+                    : ReaderController.isUserMarkup(annotation)
+                guard eligible else { continue }
                 if annotation.bounds.insetBy(dx: -slop, dy: -slop).contains(point) {
                     return annotation
                 }
@@ -162,9 +166,17 @@ struct PDFKitView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let view = pdfView, controller?.isRedactingArea != true else { return false }
-            let hit = editableAnnotation(at: touch.location(in: view), in: view)
-            if gestureRecognizer is UIPanGestureRecognizer { touchedAnnotation = hit }
-            return hit != nil
+            let location = touch.location(in: view)
+            if gestureRecognizer is UIPanGestureRecognizer {
+                guard controller?.protection.allows(.annotate) != false else {
+                    touchedAnnotation = nil
+                    return false
+                }
+                let hit = userAnnotation(at: location, in: view, movableOnly: true)
+                touchedAnnotation = hit
+                return hit != nil
+            }
+            return userAnnotation(at: location, in: view, movableOnly: false) != nil
         }
 
         func gestureRecognizer(
@@ -187,7 +199,7 @@ struct PDFKitView: UIViewRepresentable {
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended, let view = pdfView else { return }
-            guard let annotation = editableAnnotation(at: gesture.location(in: view), in: view) else { return }
+            guard let annotation = userAnnotation(at: gesture.location(in: view), in: view, movableOnly: false) else { return }
             onAnnotationTapped?(annotation)
         }
 
@@ -223,7 +235,7 @@ struct PDFKitView: UIViewRepresentable {
                 page.addAnnotation(annotation)
             case .ended, .cancelled, .failed:
                 if let annotation = dragged, annotation.bounds != dragStartBounds {
-                    controller?.annotationDidMove(annotation)
+                    controller?.annotationDidMove(annotation, from: dragStartBounds)
                 }
                 dragged = nil
                 touchedAnnotation = nil

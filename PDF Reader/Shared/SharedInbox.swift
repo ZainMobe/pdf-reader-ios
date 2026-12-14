@@ -3,11 +3,13 @@ import UniformTypeIdentifiers
 
 /// Hand-off channel between the Share Extension and the main app.
 ///
-/// The extension never touches SwiftData or PDFKit. It stages the raw files
-/// the user shared into an App Group folder and drops a small JSON manifest
-/// next to them. The main app sweeps the folder on launch and whenever it
-/// returns to the foreground, converts images to PDF, imports everything
-/// into the Library and then deletes the batch.
+/// The extension never touches SwiftData; it only uses PDFKit to check a
+/// shared PDF and read its title. It stages the raw files the user shared
+/// into an App Group folder, drops a small JSON manifest next to them and
+/// posts a Darwin notification. The main app sweeps the folder on launch,
+/// when that notification arrives and whenever it returns to the
+/// foreground, converts images to PDF, imports everything into the Library
+/// and then deletes the batch.
 ///
 /// This file is compiled into BOTH the app target and the ShareExtension
 /// target. Keep it free of app-only dependencies.
@@ -25,6 +27,8 @@ nonisolated enum SharedInbox {
     /// Hard cap on files per share. Keeps the extension well inside its
     /// memory budget and the import banner readable.
     static let maxItemsPerBatch = 20
+
+    static let didCommitNotification = "com.wappltd.PDF-Reader.sharedInbox.didCommit"
 
     /// Staged batches older than this with no manifest are treated as
     /// abandoned (the extension was killed mid-share) and cleaned up.
@@ -103,6 +107,13 @@ nonisolated enum SharedInbox {
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(manifest)
         try data.write(to: manifestURL(in: batchURL), options: [.atomic])
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(rawValue: didCommitNotification as CFString),
+            nil,
+            nil,
+            true
+        )
     }
 
     /// Discards a batch folder (used when the user cancels).

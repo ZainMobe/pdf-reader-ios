@@ -313,6 +313,11 @@ struct TranslateSheet: View {
             metadataPill(pageCount: pageCount)
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.top, DesignSystem.Spacing.s)
+            if translator.untranslatedPageCount > 0 {
+                untranslatedNotice(count: translator.untranslatedPageCount)
+                    .padding(.horizontal, DesignSystem.Spacing.l)
+                    .padding(.top, DesignSystem.Spacing.s)
+            }
             TranslatedPreview(url: url)
                 .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.medium))
                 .padding(.horizontal, DesignSystem.Spacing.l)
@@ -335,14 +340,38 @@ struct TranslateSheet: View {
         .compatGlass(.capsule)
     }
 
+    private func untranslatedNotice(count: Int) -> some View {
+        HStack(alignment: .top, spacing: DesignSystem.Spacing.s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Group {
+                if count == 1 {
+                    Text("1 page couldn't be translated and was left in the original language.")
+                } else {
+                    Text("\(count) pages couldn't be translated and were left in the original language.")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(DesignSystem.Spacing.m)
+        .compatGlass(.rect(DesignSystem.Radius.medium))
+    }
+
     private var saveBar: some View {
         HStack(spacing: DesignSystem.Spacing.m) {
             Button {
                 Haptics.selection()
+                let resume = translator.untranslatedPageCount > 0
                 translator.cancel()
-                translator.translate(document, to: selectedLanguage)
+                translator.translate(document, to: selectedLanguage, resume: resume)
             } label: {
-                Label("Retry", systemImage: "arrow.clockwise")
+                Label(
+                    translator.untranslatedPageCount > 0 ? "Retry Untranslated" : "Retry",
+                    systemImage: "arrow.clockwise"
+                )
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, DesignSystem.Spacing.s)
@@ -371,7 +400,7 @@ struct TranslateSheet: View {
             )
             Button("Try Again") {
                 Haptics.impact(.light)
-                translator.translate(document, to: selectedLanguage)
+                translator.translate(document, to: selectedLanguage, resume: true)
             }
             .compatGlassButtonStyle(prominent: true)
             Button("Choose Another Language") {

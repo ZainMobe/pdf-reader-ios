@@ -3,16 +3,16 @@ import PDFKit
 import SwiftData
 
 extension PDFOperations {
-    struct ProtectRequest {
+    nonisolated struct ProtectRequest: Sendable {
         var userPassword: String
-        var ownerPassword: String
+        var ownerPassword: String?
         /// Bitmask of `PDFAccessPermissions` raw values.
         var permissions: UInt
         var replaceOriginal: Bool
         var rememberPassword: Bool
     }
 
-    enum ProtectError: LocalizedError {
+    nonisolated enum ProtectError: LocalizedError {
         case alreadyProtected
         case emptyPassword
         case writeFailed
@@ -33,45 +33,32 @@ extension PDFOperations {
     /// folder, tags and favourite state across so the Library looks
     /// unchanged apart from the lock.
     @discardableResult
-    static func protect(_ source: Document, request: ProtectRequest, in context: ModelContext) throws -> Document {
+    static func protect(_ source: Document, request: ProtectRequest, in context: ModelContext) async throws -> Document {
         guard !request.userPassword.isEmpty else { throw ProtectError.emptyPassword }
-        guard let pdf = PDFDocument.opened(at: source.fileURL) else { throw OpError.noSourceDocument }
-        if pdf.isLocked { throw ProtectError.alreadyProtected }
+        let sourceURL = source.fileURL
+        let sourceTitle = source.title
+        let pageCount = source.pageCount
+        let thumbnailData = source.thumbnailData
+        let text = source.ocrText ?? LockedTextStore.text(for: sourceURL)
+        let isSigned = source.isSigned
+        let target = makeTarget()
 
-        let options: [PDFDocumentWriteOption: Any] = [
-            .userPasswordOption: request.userPassword,
-            .ownerPasswordOption: request.ownerPassword,
-            .accessPermissionsOption: NSNumber(value: request.permissions),
-        ]
-
-        let newID = UUID()
-        let filename = "\(newID.uuidString).pdf"
-        let url = DocumentStorage.pdfStorageDirectory.appending(path: filename)
-        // Through a scratch file, so the Library never holds a half-written PDF.
-        do {
-            try write(pdf, to: url, options: options)
-        } catch {
-            throw ProtectError.writeFailed
+        let size = try await runInBackground {
+            try protectFile(source: sourceURL, request: request, target: target)
         }
 
-        // Verify the file really is locked before touching the original.
-        guard let check = PDFDocument(url: url), check.isLocked else {
-            try? FileManager.default.removeItem(at: url)
-            throw ProtectError.writeFailed
-        }
-
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
         let document = Document(
-            id: newID,
-            title: request.replaceOriginal ? source.title : "\(source.title) (Protected)",
-            filename: filename,
+            id: target.id,
+            title: request.replaceOriginal ? sourceTitle : "\(sourceTitle) (Protected)",
+            filename: target.filename,
             fileSize: size,
-            pageCount: source.pageCount
+            pageCount: pageCount
         )
-        document.thumbnailData = source.thumbnailData
-        document.ocrText = source.ocrText
-        document.isSigned = source.isSigned
-        if request.replaceOriginal {
+        document.thumbnailData = thumbnailData
+        if let text { LockedTextStore.store(text, for: target.url) }
+        document.isSigned = isSigned
+        let sourceIsLive = source.modelContext != nil && !source.isDeleted
+        if request.replaceOriginal, sourceIsLive {
             document.folder = source.folder
             document.tags = source.tags
             document.isFavorite = source.isFavorite
@@ -81,13 +68,50 @@ extension PDFOperations {
         context.insert(document)
 
         if request.rememberPassword {
-            DocumentPasswordStore.store(request.userPassword, for: url)
+            DocumentPasswordStore.store(request.userPassword, for: target.url)
         }
 
-        if request.replaceOriginal {
+        if request.replaceOriginal, sourceIsLive {
             DocumentStorage.transferReadingState(from: source, to: document, in: context)
             DocumentStorage.delete(source, in: context)
         }
         return document
+    }
+
+    nonisolated static func protectFile(source: URL, request: ProtectRequest, target: Target) throws -> Int64 {
+        guard let pdf = PDFDocument.opened(at: source) else { throw OpError.noSourceDocument }
+        if pdf.isLocked { throw ProtectError.alreadyProtected }
+        let existing = PDFProtection(document: pdf, url: source)
+        if existing.isRestricted, !existing.hasOwnerRights { throw ProtectError.alreadyProtected }
+
+        let separateOwner = request.ownerPassword.flatMap { $0.isEmpty ? nil : $0 }
+        let restricted = request.permissions != PDFProtection.allPermissions
+        let ownerPassword = separateOwner ?? (restricted ? UUID().uuidString : request.userPassword)
+        let options: [PDFDocumentWriteOption: Any] = [
+            .userPasswordOption: request.userPassword,
+            .ownerPasswordOption: ownerPassword,
+            .accessPermissionsOption: NSNumber(value: request.permissions),
+        ]
+
+        // Through a scratch file, so the Library never holds a half-written PDF.
+        do {
+            try write(pdf, to: target.url, options: options)
+        } catch {
+            throw ProtectError.writeFailed
+        }
+
+        // Verify the file really is locked before touching the original.
+        guard let check = PDFDocument(url: target.url), check.isLocked else {
+            try? FileManager.default.removeItem(at: target.url)
+            throw ProtectError.writeFailed
+        }
+
+        if separateOwner != nil || restricted {
+            DocumentPasswordStore.storeOwnerSecret(
+                .init(ownerPassword: ownerPassword, permissions: request.permissions),
+                for: target.url
+            )
+        }
+        return fileSize(at: target.url)
     }
 }

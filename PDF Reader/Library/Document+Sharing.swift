@@ -30,8 +30,23 @@ nonisolated struct NamedPDF: Transferable, Sendable {
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         if cleaned.isEmpty { cleaned = "Document" }
-        cleaned = String(cleaned.prefix(120))
-        return cleaned.lowercased().hasSuffix(".pdf") ? cleaned : cleaned + ".pdf"
+        let hasExtension = cleaned.lowercased().hasSuffix(".pdf")
+        if hasExtension { cleaned = String(cleaned.dropLast(4)) }
+        cleaned = capped(cleaned, maxBytes: 196).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if cleaned.isEmpty { cleaned = "Document" }
+        return cleaned + ".pdf"
+    }
+
+    private static func capped(_ text: String, maxBytes: Int) -> String {
+        var result = ""
+        var bytes = 0
+        for character in text {
+            let size = String(character).utf8.count
+            if bytes + size > maxBytes { break }
+            result.append(character)
+            bytes += size
+        }
+        return result
     }
 }
 

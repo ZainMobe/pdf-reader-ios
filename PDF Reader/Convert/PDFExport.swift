@@ -130,23 +130,19 @@ nonisolated enum PDFExport {
                     body += wordParagraph(paragraph)
                 }
             } else if options.embedImagesForScannedPages {
-                let bounds = page.bounds(for: .mediaBox)
-                var scale = options.imageDPI / 72
+                let displaySize = page.displaySize(for: .cropBox)
                 // Cap the bitmap like `imageData(for:)` does; scanned pages
                 // can have very large point sizes and would otherwise need
                 // hundreds of MB per page.
-                let longest = max(bounds.width, bounds.height) * scale
-                if longest > 4000 { scale *= 4000 / longest }
-                let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-                let image = page.thumbnail(of: size, for: .mediaBox)
-                if let jpeg = image.jpegData(compressionQuality: 0.8) {
+                if let image = page.renderedImage(maxPixelEdge: 4000, scale: options.imageDPI / 72),
+                   let jpeg = image.jpegData(compressionQuality: 0.8) {
                     let name = "image\(media.count + 1).jpeg"
                     let relID = "rIdImg\(media.count + 1)"
                     media.append((name, jpeg))
                     relationships += """
                     <Relationship Id="\(relID)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/\(name)"/>
                     """
-                    body += wordImageParagraph(relID: relID, index: media.count, pageSize: bounds.size)
+                    body += wordImageParagraph(relID: relID, index: media.count, pageSize: displaySize)
                 }
             }
             if i < pdf.pageCount - 1 {
@@ -231,18 +227,20 @@ nonisolated enum PDFExport {
 
     nonisolated static func xmlEscape(_ s: String) -> String {
         var out = ""
-        out.reserveCapacity(s.count)
-        for ch in s {
-            switch ch {
+        out.reserveCapacity(s.utf8.count)
+        for scalar in s.unicodeScalars {
+            switch scalar {
             case "&": out += "&amp;"
             case "<": out += "&lt;"
             case ">": out += "&gt;"
             case "\"": out += "&quot;"
             case "'": out += "&apos;"
             default:
-                // Strip control characters XML 1.0 forbids.
-                if let scalar = ch.unicodeScalars.first, scalar.value < 0x20, !["\t", "\n", "\r"].contains(ch) { continue }
-                out.append(ch)
+                // Strip control characters and non-characters XML 1.0 forbids.
+                let v = scalar.value
+                if v < 0x20, v != 0x09, v != 0x0A, v != 0x0D { continue }
+                if (0xD800...0xDFFF).contains(v) || (0xFDD0...0xFDEF).contains(v) || v & 0xFFFE == 0xFFFE { continue }
+                out.unicodeScalars.append(scalar)
             }
         }
         return out
@@ -283,6 +281,8 @@ nonisolated enum PDFExport {
         }
     }
 
+    static let maxImagePixelEdge: CGFloat = 8000
+
     /// Renders one page to image bytes. Longest edge is capped at 8000 px
     /// to keep memory bounded on very large pages.
     nonisolated static func imageData(
@@ -291,15 +291,17 @@ nonisolated enum PDFExport {
         dpi: CGFloat,
         jpegQuality: CGFloat = 0.9
     ) -> Data? {
-        let bounds = page.bounds(for: .cropBox)
-        var scale = dpi / 72
-        let longest = max(bounds.width, bounds.height) * scale
-        if longest > 8000 { scale *= 8000 / longest }
-        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let image = page.thumbnail(of: size, for: .cropBox)
+        guard let image = page.renderedImage(maxPixelEdge: maxImagePixelEdge, scale: dpi / 72) else { return nil }
         switch format {
         case .jpeg: return image.jpegData(compressionQuality: jpegQuality)
         case .png: return image.pngData()
         }
+    }
+
+    nonisolated static func effectiveDPI(for page: PDFPage, dpi: CGFloat) -> CGFloat {
+        let size = page.displaySize(for: .cropBox)
+        let longest = max(size.width, size.height) * dpi / 72
+        guard longest > maxImagePixelEdge else { return dpi }
+        return dpi * maxImagePixelEdge / longest
     }
 }

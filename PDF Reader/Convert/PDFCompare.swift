@@ -121,8 +121,9 @@ nonisolated enum PDFCompare {
     /// Page image for the visual views. Returns nil past the end of a document.
     nonisolated static func image(of url: URL, page index: Int, maxEdge: CGFloat = 1400) -> UIImage? {
         guard let pdf = PDFDocument.opened(at: url), !pdf.isLocked, index < pdf.pageCount, let page = pdf.page(at: index) else { return nil }
-        let bounds = page.bounds(for: .cropBox)
-        let scale = min(maxEdge / max(bounds.width, bounds.height), 3)
-        return page.thumbnail(of: CGSize(width: bounds.width * scale, height: bounds.height * scale), for: .cropBox)
+        let size = page.displaySize(for: .cropBox)
+        guard size.width > 0, size.height > 0 else { return nil }
+        let scale = min(maxEdge / max(size.width, size.height), 3)
+        return page.renderedImage(maxPixelEdge: maxEdge, scale: scale)
     }
 }

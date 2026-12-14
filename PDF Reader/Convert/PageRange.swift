@@ -19,21 +19,22 @@ enum PageRange {
 
     /// Returns sorted, de-duplicated zero-based page indices.
     static func parse(_ text: String, pageCount: Int) throws -> [Int] {
-        let cleaned = text.replacingOccurrences(of: " ", with: "")
+        let cleaned = normalized(text)
         guard !cleaned.isEmpty else { throw ParseError.empty }
         var result = Set<Int>()
         for token in cleaned.split(separator: ",").map(String.init) where !token.isEmpty {
             let parts = token.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
             switch parts.count {
             case 1:
-                guard let p = Int(parts[0]) else { throw ParseError.invalid(token) }
+                guard let p = number(parts[0]) else { throw ParseError.invalid(token) }
                 try check(p, pageCount)
                 result.insert(p - 1)
             case 2:
                 let startText = parts[0], endText = parts[1]
-                let start = startText.isEmpty ? 1 : Int(startText)
-                let end = endText.isEmpty ? pageCount : Int(endText)
-                guard let s = start, let e = end, s <= e else { throw ParseError.invalid(token) }
+                let start = startText.isEmpty ? 1 : number(startText)
+                let end = endText.isEmpty ? pageCount : number(endText)
+                guard let first = start, let second = end else { throw ParseError.invalid(token) }
+                let s = min(first, second), e = max(first, second)
                 try check(s, pageCount)
                 try check(e, pageCount)
                 for p in s...e { result.insert(p - 1) }
@@ -43,6 +44,32 @@ enum PageRange {
         }
         guard !result.isEmpty else { throw ParseError.empty }
         return result.sorted()
+    }
+
+    private static let dashes: Set<Character> = ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2212}"]
+
+    private static func normalized(_ text: String) -> String {
+        var output = ""
+        for character in text {
+            if character.isWhitespace { continue }
+            if dashes.contains(character) {
+                output.append("-")
+            } else if character == "\u{060C}" {
+                output.append(",")
+            } else if character.unicodeScalars.count == 1,
+                      character.unicodeScalars.first?.properties.numericType == .decimal,
+                      let value = character.wholeNumberValue {
+                output.append(String(value))
+            } else {
+                output.append(character)
+            }
+        }
+        return output
+    }
+
+    private static func number(_ text: String) -> Int? {
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(text)
     }
 
     private static func check(_ page: Int, _ count: Int) throws {

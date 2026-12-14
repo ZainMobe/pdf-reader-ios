@@ -36,14 +36,14 @@ struct OnboardingHeroPage: View {
 
             VStack(spacing: DesignSystem.Spacing.s) {
                 AnimatedWords(
-                    text: "Welcome to PDF Reader",
+                    text: String(localized: "Welcome to PDF Reader"),
                     font: .system(size: 34, weight: .bold, design: .rounded),
                     color: .white,
                     nonce: nonce
                 )
                 .multilineTextAlignment(.center)
 
-                Text("Read, sign, and chat with your PDFs — privately, on-device.")
+                Text("Read, sign, and chat with your PDFs — private by default.")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -77,7 +77,7 @@ struct OnboardingAIPage: View {
     @State private var pageVisible = false
     @State private var typingTask: Task<Void, Never>?
 
-    private let fullText = "This contract grants exclusive distribution rights to Party A for 36 months."
+    private let fullText = String(localized: "This contract grants exclusive distribution rights to Party A for 36 months.")
 
     var body: some View {
         VStack(spacing: DesignSystem.Spacing.xl) {
@@ -102,7 +102,7 @@ struct OnboardingAIPage: View {
                 Text("AI that reads with you")
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("Summarize, chat, translate, and extract — all running on your device.")
+                Text("Summarize, chat, translate, and extract. AI runs on your iPhone when it can; cloud AI is only used after you allow it.")
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -378,7 +378,7 @@ struct OnboardingPrivacyPage: View {
                 Text("Private by design")
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("AI runs entirely on your iPhone. No servers. No tracking. No analytics.")
+                Text("Your PDFs stay on your device and in your iCloud. AI runs on your iPhone when it can; cloud AI is only used after you allow it. Anonymous usage analytics and crash reports help us improve the app — turn them off anytime in Settings.")
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -386,7 +386,7 @@ struct OnboardingPrivacyPage: View {
 
                 HStack(spacing: 6) {
                     Image(systemName: "cpu")
-                    Text("On-device · Apple Intelligence")
+                    Text("On-device first · You stay in control")
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)

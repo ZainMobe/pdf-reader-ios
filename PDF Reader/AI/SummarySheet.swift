@@ -61,9 +61,20 @@ struct SummarySheet: View {
             ProgressView("Reading document…")
                 .frame(maxWidth: .infinity)
                 .padding(.top, DesignSystem.Spacing.xxl)
+        case .condensing(let part, let total):
+            ProgressView("Reading part \(part) of \(total)…")
+                .frame(maxWidth: .infinity)
+                .padding(.top, DesignSystem.Spacing.xxl)
         case .streaming(let text), .done(let text):
-            // Rendered, not raw: the model answers in Markdown.
-            MarkdownText(text: text)
+            VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+                if summarizer.coversPartOfDocument {
+                    Label("Summary based on part of the document", systemImage: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                // Rendered, not raw: the model answers in Markdown.
+                MarkdownText(text: text)
+            }
         case .failed(let message):
             ContentUnavailableView(
                 "Couldn't summarize",

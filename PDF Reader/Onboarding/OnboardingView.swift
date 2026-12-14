@@ -7,6 +7,8 @@ import SwiftUI
 struct OnboardingView: View {
     let onFinish: () -> Void
 
+    @Environment(\.layoutDirection) private var layoutDirection
+
     @State private var page: OnboardingPage = .hero
     /// Bumps every time a page becomes active so the child view can re-run
     /// its entrance animations from scratch.
@@ -112,7 +114,8 @@ struct OnboardingView: View {
                 let dx = value.translation.width
                 let dy = value.translation.height
                 guard abs(dx) > abs(dy) * 1.5, abs(dx) > 50 else { return }
-                if dx < 0 {
+                let towardNext = layoutDirection == .rightToLeft ? dx > 0 : dx < 0
+                if towardNext {
                     advance()
                 } else {
                     goBack()
@@ -146,10 +149,16 @@ struct OnboardingView: View {
             advance()
         } label: {
             HStack(spacing: DesignSystem.Spacing.s) {
-                Text(page == .final ? "Get Started" : "Continue")
-                    .font(.headline)
+                Group {
+                    if page == .final {
+                        Text("Get Started")
+                    } else {
+                        Text("Continue")
+                    }
+                }
+                .font(.headline)
                 if page != .final {
-                    Image(systemName: "arrow.right")
+                    Image(systemName: "arrow.forward")
                         .font(.subheadline.weight(.semibold))
                 }
             }

@@ -23,6 +23,8 @@ struct FileToPDFView: View {
     @State private var urlText = ""
     @State private var paper: Paper = .letter
     @State private var title = ""
+    @State private var titleEditedByUser = false
+    @State private var conversionTask: Task<Void, Never>?
 
     @State private var isWorking = false
     @State private var progressText = ""
@@ -104,10 +106,19 @@ struct FileToPDFView: View {
             } message: {
                 Text(error ?? "")
             }
+            .onChange(of: mode) { _, newMode in
+                guard !titleEditedByUser else { return }
+                title = newMode == .file ? titleWithoutExtension : ""
+            }
             .onDisappear {
-                if let pickedFile { try? FileManager.default.removeItem(at: pickedFile) }
+                if let conversionTask {
+                    conversionTask.cancel()
+                } else if let pickedFile {
+                    try? FileManager.default.removeItem(at: pickedFile.deletingLastPathComponent())
+                }
             }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolFileToPDF)
     }
 
@@ -188,10 +199,20 @@ struct FileToPDFView: View {
             }
 
             Section("Title") {
-                TextField(mode == .file ? pickedFileName.isEmpty ? "Title" : titleWithoutExtension : "Page title", text: $title)
+                TextField(mode == .file ? pickedFileName.isEmpty ? "Title" : titleWithoutExtension : "Page title", text: editableTitle)
                     .textInputAutocapitalization(.words)
             }
         }
+    }
+
+    private var editableTitle: Binding<String> {
+        Binding(
+            get: { title },
+            set: { newValue in
+                title = newValue
+                titleEditedByUser = !newValue.isEmpty
+            }
+        )
     }
 
     private var titleWithoutExtension: String {
@@ -238,7 +259,7 @@ struct FileToPDFView: View {
         pickedFile = destination
         pickedFileName = source.lastPathComponent
         pickedFileSize = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
-        if title.isEmpty { title = (source.lastPathComponent as NSString).deletingPathExtension }
+        if !titleEditedByUser { title = (source.lastPathComponent as NSString).deletingPathExtension }
     }
 
     private func convert() {
@@ -262,10 +283,18 @@ struct FileToPDFView: View {
         case .file(let url): sourceKind = url.pathExtension.lowercased().isEmpty ? "file" : url.pathExtension.lowercased()
         }
 
-        Task {
-            defer { isWorking = false }
+        let staged = pickedFile
+        conversionTask = Task {
+            defer {
+                isWorking = false
+                conversionTask = nil
+                if Task.isCancelled, let staged {
+                    try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+                }
+            }
             do {
                 let output = try await DocumentToPDF.convert(source, page: setup)
+                try Task.checkCancellation()
                 let finalTitle = DocumentStorage.sanitizedTitle(
                     title.isEmpty ? output.title : title,
                     fallback: mode == .web ? "Web page" : "Document"
@@ -274,11 +303,13 @@ struct FileToPDFView: View {
                 try output.data.write(to: temp, options: [.atomic])
                 let doc = try DocumentStorage.adoptGeneratedPDF(at: temp, title: finalTitle, into: modelContext)
                 try? modelContext.save()
+                EntitlementStore.shared.recordUse(.tool)
                 var summary = "\(output.pageCount) \(output.pageCount == 1 ? "page" : "pages")"
                 if let note = output.note { summary += ". " + note }
                 AppAnalytics.toolCompleted(.fileToPDF, startedAt: started, pageCount: output.pageCount, [.kind: sourceKind])
                 success = ToolSuccessResult(title: "PDF Created", summary: summary, documents: [doc])
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 AppAnalytics.log(.toolFailed, [.tool: AnalyticsTool.fileToPDF.rawValue, .kind: sourceKind, .errorType: AppAnalytics.errorLabel(error)])
                 self.error = error.localizedDescription
             }

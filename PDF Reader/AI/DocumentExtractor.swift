@@ -67,15 +67,22 @@ final class DocumentExtractor {
         let pageCount = document.pageCount
         let title = document.title
         let url = document.fileURL
-        let fallback = document.ocrText
+        let fallback = document.ocrText ?? LockedTextStore.text(for: url)
 
         task = Task { [weak self] in
             guard let self else { return }
             // Full-document text extraction off the main thread.
-            let text = await Task.detached(priority: .userInitiated) {
-                Self.extractText(at: url, fallback: fallback)
+            let loaded = await Task.detached(priority: .userInitiated) {
+                DocumentText.load(at: url, fallback: fallback)
             }.value
             if Task.isCancelled { return }
+            let text = loaded.text
+
+            guard !loaded.locked else {
+                AIAnalyticsRun.unavailable(.extract, reason: "locked")
+                self.state = .failed(DocumentText.lockedMessage)
+                return
+            }
 
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 AIAnalyticsRun.unavailable(.extract, reason: "no_text")
@@ -143,6 +150,7 @@ final class DocumentExtractor {
             activeRun?.failed(error)
         } else {
             activeRun?.succeeded()
+            EntitlementStore.shared.recordUse(.aiAction)
         }
         activeRun = nil
     }
@@ -190,14 +198,5 @@ final class DocumentExtractor {
         default:
             return ai.userMessage
         }
-    }
-
-    nonisolated private static func extractText(at url: URL, fallback: String?) -> String {
-        if let pdf = PDFDocument.opened(at: url),
-           let body = pdf.string,
-           !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return body
-        }
-        return fallback ?? ""
     }
 }

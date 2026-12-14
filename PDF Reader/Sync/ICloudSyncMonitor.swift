@@ -24,9 +24,20 @@ enum ICloudSyncState: Equatable {
     }
 }
 
+nonisolated struct ICloudConflictCopy: Identifiable, Sendable, Hashable {
+    let id: UUID
+    let documentID: UUID
+    let fileURL: URL
+    let modifiedAt: Date
+}
+
 /// Watches the iCloud ubiquity container via `NSMetadataQuery` and publishes
 /// per-document upload/download status. UI components observe `states` and
 /// `inProgressCount` to render badges and the "Syncing…" pill.
+///
+/// iCloud version conflicts are resolved by keeping the current file: every
+/// other version is copied to a device-local Conflicts folder and published
+/// in `conflictCopies` so the Library can add it as a separate document.
 ///
 /// Started once from `LibraryHomeView` and runs for the rest of the app
 /// lifecycle. A no-op when storage is local-only.
@@ -37,9 +48,15 @@ final class ICloudSyncMonitor {
 
     private(set) var states: [UUID: ICloudSyncState] = [:]
     private(set) var inProgressCount: Int = 0
+    private(set) var conflictCopies: [ICloudConflictCopy] = []
 
     private var query: NSMetadataQuery?
     private var observers: [NSObjectProtocol] = []
+    private var resolvingConflicts: Set<UUID> = []
+
+    nonisolated static let conflictsDirectory: URL = DocumentStorage.localPDFDirectory
+        .deletingLastPathComponent()
+        .appending(path: "Conflicts", directoryHint: .isDirectory)
 
     private init() {}
 
@@ -53,6 +70,7 @@ final class ICloudSyncMonitor {
     func start() {
         guard query == nil else { return }
         guard DocumentStorage.isUsingICloud else { return }
+        loadSavedConflictCopies()
 
         let q = NSMetadataQuery()
         q.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
@@ -65,6 +83,8 @@ final class ICloudSyncMonitor {
             NSMetadataUbiquitousItemDownloadingStatusKey,
             NSMetadataUbiquitousItemIsDownloadingKey,
             NSMetadataUbiquitousItemPercentDownloadedKey,
+            NSMetadataUbiquitousItemHasUnresolvedConflictsKey,
+            NSMetadataItemURLKey,
         ]
 
         let center = NotificationCenter.default
@@ -97,6 +117,7 @@ final class ICloudSyncMonitor {
 
         var newStates: [UUID: ICloudSyncState] = [:]
         var inProgress = 0
+        var conflicted: [(UUID, URL)] = []
 
         for case let item as NSMetadataItem in query.results {
             guard
@@ -116,6 +137,11 @@ final class ICloudSyncMonitor {
             let isDownloading = item.value(forAttribute: NSMetadataUbiquitousItemIsDownloadingKey) as? Bool ?? false
             let downloadPercent = item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? Double ?? 0
 
+            if item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool == true,
+               let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
+                conflicted.append((id, url))
+            }
+
             let state: ICloudSyncState
             if isUploading || !isUploaded {
                 state = .uploading(progress: uploadPercent / 100)
@@ -133,6 +159,81 @@ final class ICloudSyncMonitor {
 
         states = newStates
         inProgressCount = inProgress
+        resolveConflicts(conflicted)
+    }
+
+    func markConflictCopyHandled(_ copy: ICloudConflictCopy) {
+        conflictCopies.removeAll { $0.id == copy.id }
+        try? FileManager.default.removeItem(at: copy.fileURL)
+    }
+
+    private func resolveConflicts(_ items: [(UUID, URL)]) {
+        let pending = items.filter { !resolvingConflicts.contains($0.0) }
+        guard !pending.isEmpty else { return }
+        for (id, _) in pending { resolvingConflicts.insert(id) }
+        let folder = Self.conflictsDirectory
+        Task {
+            let copies = await Task.detached(priority: .utility) { () -> [ICloudConflictCopy] in
+                pending.flatMap { ICloudSyncMonitor.keepCurrentVersion(documentID: $0.0, at: $0.1, savingOthersInto: folder) }
+            }.value
+            for (id, _) in pending { resolvingConflicts.remove(id) }
+            conflictCopies.append(contentsOf: copies)
+        }
+    }
+
+    nonisolated private static func keepCurrentVersion(
+        documentID: UUID,
+        at url: URL,
+        savingOthersInto folder: URL
+    ) -> [ICloudConflictCopy] {
+        guard let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !versions.isEmpty else { return [] }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var copies: [ICloudConflictCopy] = []
+        var coordinationError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { coordinatedURL in
+            var savedAll = true
+            for version in versions {
+                let copyID = UUID()
+                let destination = folder.appending(path: "\(documentID.uuidString)_\(copyID.uuidString).pdf")
+                do {
+                    try FileManager.default.copyItem(at: version.url, to: destination)
+                } catch {
+                    savedAll = false
+                    continue
+                }
+                copies.append(ICloudConflictCopy(
+                    id: copyID,
+                    documentID: documentID,
+                    fileURL: destination,
+                    modifiedAt: version.modificationDate ?? Date()
+                ))
+                version.isResolved = true
+            }
+            if savedAll {
+                try? NSFileVersion.removeOtherVersionsOfItem(at: coordinatedURL)
+            }
+        }
+        return copies
+    }
+
+    private func loadSavedConflictCopies() {
+        let folder = Self.conflictsDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? []
+        let known = Set(conflictCopies.map(\.id))
+        for file in files where file.pathExtension.lowercased() == "pdf" {
+            let parts = file.deletingPathExtension().lastPathComponent.split(separator: "_")
+            guard
+                parts.count == 2,
+                let documentID = UUID(uuidString: String(parts[0])),
+                let copyID = UUID(uuidString: String(parts[1])),
+                !known.contains(copyID)
+            else { continue }
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+            conflictCopies.append(ICloudConflictCopy(id: copyID, documentID: documentID, fileURL: file, modifiedAt: modified))
+        }
     }
 }
 
@@ -166,11 +267,11 @@ struct ICloudSyncBadge: View {
 
     private var accessibilityLabel: String {
         switch state {
-        case .synced: "Synced to iCloud"
-        case .localOnly: "Stored on this device"
-        case .placeholder: "Not downloaded — tap to download from iCloud"
-        case .uploading(let progress): "Uploading to iCloud, \(Int(progress * 100)) percent"
-        case .downloading(let progress): "Downloading from iCloud, \(Int(progress * 100)) percent"
+        case .synced: String(localized: "Synced to iCloud")
+        case .localOnly: String(localized: "Stored on this device")
+        case .placeholder: String(localized: "Not downloaded — tap to download from iCloud")
+        case .uploading(let progress): String(localized: "Uploading to iCloud, \(Int(progress * 100)) percent")
+        case .downloading(let progress): String(localized: "Downloading from iCloud, \(Int(progress * 100)) percent")
         }
     }
 }

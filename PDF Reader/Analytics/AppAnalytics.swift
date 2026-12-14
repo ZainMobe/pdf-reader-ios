@@ -27,21 +27,33 @@ enum AppAnalytics {
             .adUserData: .denied,
             .adPersonalization: .denied,
         ])
-        Analytics.setAnalyticsCollectionEnabled(isCollectionEnabled)
         isConfigured = true
+        applyCollectionSetting(isCollectionEnabled)
     }
 
     static var isCollectionEnabled: Bool {
         get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
-            guard isConfigured else { return }
-            Analytics.setAnalyticsCollectionEnabled(newValue)
+            applyCollectionSetting(newValue)
+        }
+    }
+
+    private static var isActive: Bool {
+        isConfigured && isCollectionEnabled
+    }
+
+    private static func applyCollectionSetting(_ enabled: Bool) {
+        guard isConfigured else { return }
+        Analytics.setAnalyticsCollectionEnabled(enabled)
+        Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(enabled)
+        if !enabled {
+            Crashlytics.crashlytics().deleteUnsentReports()
         }
     }
 
     static func log(_ event: AnalyticsEvent, _ params: [AnalyticsParam: Any?] = [:]) {
-        guard isConfigured else { return }
+        guard isActive else { return }
         var clean: [String: Any] = [:]
         for (key, value) in params {
             guard let value else { continue }
@@ -70,6 +82,7 @@ enum AppAnalytics {
     }
 
     private static func recordFailure(_ event: AnalyticsEvent, errorType: String?, params: [String: Any]) {
+        guard isActive else { return }
         let type = errorType ?? "unknown"
         let expected = ["cancel", "offline", "url.-1009", "url.-1001", "url.-1005", "ai.blocked", "ai.not_configured", "ai.consent_required"]
         guard !expected.contains(where: { type.contains($0) }) else { return }
@@ -108,7 +121,7 @@ enum AppAnalytics {
     static func screen(_ screen: AnalyticsScreen) {
         lastScreen = screen
         screensViewed += 1
-        guard isConfigured else { return }
+        guard isActive else { return }
         Crashlytics.crashlytics().setCustomValue(screen.rawValue, forKey: "last_screen")
         Crashlytics.crashlytics().log("screen_view \(screen.rawValue)")
         Analytics.logEvent(AnalyticsEventScreenView, parameters: [
@@ -121,7 +134,7 @@ enum AppAnalytics {
     }
 
     static func setUserProperty(_ property: AnalyticsUserProperty, _ value: String?) {
-        guard isConfigured else { return }
+        guard isActive else { return }
         Analytics.setUserProperty(value.map { String($0.prefix(36)) }, forName: property.rawValue)
         Crashlytics.crashlytics().setCustomValue(value ?? "", forKey: property.rawValue)
     }

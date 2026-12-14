@@ -3,10 +3,11 @@ import PDFKit
 
 /// Multi-turn on-device chat session scoped to a single `Document`.
 ///
-/// The session is seeded with instructions plus a truncated copy of the
-/// document text (PDF body, falling back to `ocrText`). Each user message is
-/// streamed via `streamResponse(to:)`; partial snapshots update the active
-/// assistant message so the UI sees the response build up live.
+/// The session is seeded with the document text (PDF body, falling back to
+/// `ocrText` or device-only text) when it fits the model's budget; longer
+/// documents send the most relevant excerpts with each question instead.
+/// Partial snapshots update the active assistant message so the UI sees the
+/// response build up live.
 @MainActor
 @Observable
 final class DocumentChat {
@@ -21,55 +22,90 @@ final class DocumentChat {
         let role: Role
         var text: String
         var isStreaming: Bool = false
+        var coversPartOfDocument = false
 
         enum Role: Equatable { case user, assistant }
     }
 
     private(set) var messages: [Message] = []
     private(set) var status: Status = .idle
+    private(set) var hasRecordedUse: Bool
     private var session: (any AIChatSession)?
     private var unavailable: AIError?
     private var task: Task<Void, Never>?
     private var activeRun: AIAnalyticsRun?
+    private let generator: (any AIGenerator)?
+    private let title: String
+    private let documentText: String
+    private var seedBudget: Int
+    private var excerptBudget: Int
 
     private static let onDeviceDocumentBudget = 6_000
     private static let cloudDocumentBudget = 120_000
+    private static let onDeviceExcerptBudget = 3_000
+    private static let cloudExcerptBudget = 24_000
+    private static let minimumBudget = 1_000
 
     var backend: AIBackend? { session?.backend }
 
+    private var usesExcerpts: Bool { documentText.count > seedBudget }
+
     /// Builds the chat from already-extracted text. Returns nil when the
-    /// document has no usable text. Use `extractText(_:)` off the main
-    /// thread to obtain `documentText`.
-    init?(document: Document, documentText: String) {
+    /// document has no usable text. Use `DocumentText.load(at:fallback:)` off
+    /// the main thread to obtain `documentText`.
+    init?(document: Document, documentText: String, useAlreadyRecorded: Bool = false) {
         guard !documentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
-        let generator: (any AIGenerator)?
+        var resolved: (any AIGenerator)?
+        var failure: AIError?
         do {
-            generator = try AIEngine.resolve()
+            resolved = try AIEngine.resolve()
         } catch {
-            generator = nil
-            unavailable = AIError.from(error)
+            failure = AIError.from(error)
             AIAnalyticsRun.unavailable(.chat, error: error)
         }
-        let budget = generator?.textBudget(onDevice: Self.onDeviceDocumentBudget, cloud: Self.cloudDocumentBudget)
+        self.generator = resolved
+        self.unavailable = failure
+        self.title = document.title
+        self.documentText = documentText
+        self.hasRecordedUse = useAlreadyRecorded
+        self.seedBudget = resolved?.textBudget(onDevice: Self.onDeviceDocumentBudget, cloud: Self.cloudDocumentBudget)
             ?? Self.onDeviceDocumentBudget
-        let truncated = String(documentText.prefix(budget))
-        let suffix = documentText.count > budget ? "\n\n[Truncated]" : ""
+        self.excerptBudget = resolved?.textBudget(onDevice: Self.onDeviceExcerptBudget, cloud: Self.cloudExcerptBudget)
+            ?? Self.onDeviceExcerptBudget
+        makeSession()
+    }
 
+    private func makeSession() {
+        guard let generator else {
+            session = nil
+            return
+        }
+        let context = usesExcerpts
+            ? "The document is too long to include in full. Each question arrives with the most relevant excerpts from it; answer from those."
+            : "Document content:\n\(documentText)"
         let instructions = """
             You are a precise assistant answering questions about a PDF document.
-            Use ONLY the document content below. If something isn't answerable from \
+            Use ONLY the document content provided. If something isn't answerable from \
             the document, say so plainly — don't invent facts. Keep answers concise \
             unless the user asks for detail.
 
-            Document title: \(document.title)
+            Document title: \(title)
 
-            Document content:
-            \(truncated)\(suffix)
+            \(context)
             """
+        session = generator.makeChat(instructions: instructions)
+    }
 
-        self.session = generator?.makeChat(instructions: instructions)
+    private func shrinkContext() -> Bool {
+        let seed = max(seedBudget / 2, Self.minimumBudget)
+        let excerpt = max(excerptBudget / 2, Self.minimumBudget)
+        guard seed < seedBudget || excerpt < excerptBudget else { return false }
+        seedBudget = seed
+        excerptBudget = excerpt
+        makeSession()
+        return true
     }
 
     /// Sends a user message and streams the assistant's response.
@@ -97,34 +133,52 @@ final class DocumentChat {
         task?.cancel()
         task = Task { [weak self] in
             guard let self else { return }
-            await self.stream(prompt: trimmed, into: assistantID, allowRetry: true)
+            await self.respond(to: trimmed, into: assistantID, retriesLeft: 3)
         }
     }
 
-    private func stream(prompt: String, into assistantID: UUID, allowRetry: Bool) async {
+    private func respond(to question: String, into assistantID: UUID, retriesLeft: Int) async {
+        var prompt = question
+        let partial = usesExcerpts
+        if partial {
+            let text = documentText
+            let budget = excerptBudget
+            let excerpts = await Task.detached(priority: .userInitiated) {
+                Self.excerpts(for: question, in: text, budget: budget)
+            }.value
+            if Task.isCancelled { return }
+            prompt = "Relevant excerpts from the document:\n\n\(excerpts)\n\nQuestion: \(question)"
+        }
         guard let session else { return }
         do {
             var accumulated = ""
-            for try await partial in session.stream(prompt) {
+            for try await partialText in session.stream(prompt) {
                 if Task.isCancelled { return }
-                accumulated = partial
+                accumulated = partialText
                 updateMessage(id: assistantID) { $0.text = accumulated }
             }
             if Task.isCancelled { return }
-            updateMessage(id: assistantID) { $0.isStreaming = false }
+            updateMessage(id: assistantID) {
+                $0.isStreaming = false
+                $0.coversPartOfDocument = partial
+            }
             status = .idle
             activeRun?.succeeded(outputChars: accumulated.count)
             activeRun = nil
+            if !hasRecordedUse, !accumulated.isEmpty {
+                hasRecordedUse = true
+                EntitlementStore.shared.recordUse(.aiAction)
+            }
         } catch is CancellationError {
             return
         } catch let error as AIError {
             if Task.isCancelled { return }
-            if case .contextTooLong = error, allowRetry {
-                // The transcript outgrew the context window. Start a fresh
-                // session seeded with the document again (older turns are
-                // dropped) and retry once, so a long chat doesn't die for good.
-                session.reset()
-                await stream(prompt: prompt, into: assistantID, allowRetry: false)
+            if case .contextTooLong = error, retriesLeft > 0, shrinkContext() {
+                // The prompt or transcript outgrew the context window. A fresh
+                // session with half as much document text drops older turns
+                // and retries, down to a floor.
+                updateMessage(id: assistantID) { $0.text = "" }
+                await respond(to: question, into: assistantID, retriesLeft: retriesLeft - 1)
                 return
             }
             removeMessage(id: assistantID)
@@ -175,7 +229,7 @@ final class DocumentChat {
     private static func message(for error: AIError) -> String {
         switch error {
         case .contextTooLong:
-            return "This conversation is too long for the AI model. Start a new conversation to continue."
+            return String(localized: "This question needs more of the document than the AI model can handle at once. Try a more specific question or start a new conversation.")
         case .refused:
             return "The model declined to answer that question."
         default:
@@ -183,14 +237,51 @@ final class DocumentChat {
         }
     }
 
-    /// Full-document text extraction. Call off the main thread; `PDFDocument.string`
-    /// walks every page and takes seconds on long PDFs.
-    nonisolated static func extractText(at url: URL, fallback: String?) -> String {
-        if let pdf = PDFDocument.opened(at: url),
-           let body = pdf.string,
-           !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return body
+    nonisolated static func excerpts(for question: String, in text: String, budget: Int) -> String {
+        let chunkSize = 1_500
+        var chunks: [String] = []
+        var rest = text[...]
+        while !rest.isEmpty {
+            let end = rest.index(rest.startIndex, offsetBy: chunkSize, limitedBy: rest.endIndex) ?? rest.endIndex
+            chunks.append(String(rest[..<end]))
+            rest = rest[end...]
         }
-        return fallback ?? ""
+        let slots = max(1, budget / chunkSize)
+        guard chunks.count > slots else { return String(text.prefix(budget)) }
+
+        let terms = Set(LibrarySearchIndex.tokenize(question))
+        let scores: [Int] = chunks.map { chunk in
+            guard !terms.isEmpty else { return 0 }
+            let tokens = LibrarySearchIndex.tokenize(chunk)
+            let total = tokens.filter { terms.contains($0) }.count
+            let distinct = Set(tokens).intersection(terms).count
+            return distinct * 1_000 + total
+        }
+        let chosen: [Int]
+        if scores.allSatisfy({ $0 == 0 }) {
+            chosen = (0..<slots).map { $0 * chunks.count / slots }
+        } else {
+            chosen = chunks.indices
+                .sorted { scores[$0] != scores[$1] ? scores[$0] > scores[$1] : $0 < $1 }
+                .prefix(slots)
+                .sorted()
+        }
+        let joined = chosen.map { chunks[$0] }.joined(separator: "\n[…]\n")
+        return String(joined.prefix(budget))
+    }
+}
+
+nonisolated enum DocumentText {
+    static var lockedMessage: String {
+        String(localized: "This PDF is password-protected. Open it in the Reader and unlock it first.")
+    }
+
+    static func load(at url: URL, fallback: String?) -> (text: String, locked: Bool) {
+        guard let pdf = PDFDocument.opened(at: url) else { return (fallback ?? "", false) }
+        if pdf.isLocked { return ("", true) }
+        if let body = pdf.string, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (body, false)
+        }
+        return (fallback ?? "", false)
     }
 }

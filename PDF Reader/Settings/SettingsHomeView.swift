@@ -34,15 +34,15 @@ struct SettingsHomeView: View {
 
     private var aiFooter: String {
         guard AIEngine.isCloudConfigured else {
-            return "All AI features run locally on this device using Apple's Foundation Models. Nothing leaves your device."
+            return String(localized: "All AI features run locally on this device using Apple's Foundation Models. Your documents don't leave your device for AI.")
         }
         switch AIProcessingMode(rawValue: aiProcessingModeRaw) ?? .automatic {
         case .automatic:
-            return "Uses Apple Intelligence on this device when available. Otherwise, with your permission, document text is sent to Claude (Anthropic) to generate results. It isn't used for training."
+            return String(localized: "Uses Apple Intelligence on this device when available. Otherwise, with your permission, document text is sent to Claude (Anthropic) to generate results. It isn't used for training.")
         case .onDeviceOnly:
-            return "Nothing leaves your device. AI features need Apple Intelligence (iPhone 15 Pro or newer with iOS 26)."
+            return String(localized: "AI never sends your documents off this device. AI features need Apple Intelligence (iPhone 15 Pro or newer with iOS 26).")
         case .cloudOnly:
-            return "Document text is sent to Claude (Anthropic) to generate results. Best quality, every language and long documents. It isn't used for training."
+            return String(localized: "Document text is sent to Claude (Anthropic) to generate results. Best quality, every language and long documents. It isn't used for training.")
         }
     }
 
@@ -50,14 +50,13 @@ struct SettingsHomeView: View {
         NavigationStack {
             Form {
                 Section("Subscription") {
-                    LabeledContent("Plan", value: entitlements.isPro ? "Pro" : "Free")
-                    // Lifetime is a one-time purchase; the subscription
-                    // management sheet would be empty for it.
+                    LabeledContent("Plan", value: entitlements.isPro ? String(localized: "Pro") : String(localized: "Free"))
                     if entitlements.isPro {
                         // Lifetime is a one-time purchase, and Pro can also
-                        // come from a promotional grant: neither has anything
-                        // to manage, and neither should be offered an upgrade.
-                        if let productID = entitlements.activeProductID, productID != SubscriptionTier.lifetime.id {
+                        // come from a promotional grant or another store:
+                        // none has anything to manage here, and none should
+                        // be offered an upgrade.
+                        if entitlements.canManageSubscription {
                             Button {
                                 AppAnalytics.settingChanged("manage_subscription", "opened")
                                 showingManageSubscription = true
@@ -101,7 +100,7 @@ struct SettingsHomeView: View {
                         // Reading `usageVersion` subscribes this view to
                         // allowance changes made elsewhere in the app.
                         let _ = entitlements.usageVersion
-                        Text("Free plan: \(FreeTier.remaining(.aiAction)) AI actions, \(FreeTier.remaining(.tool)) Pro tools and \(FreeTier.remaining(.editing)) editing actions left today. Limits reset at midnight.")
+                        Text("Free plan: ^[\(FreeTier.remaining(.aiAction)) AI action](inflect: true), ^[\(FreeTier.remaining(.tool)) Pro tool](inflect: true) and ^[\(FreeTier.remaining(.editing)) editing action](inflect: true) left. Each allowance renews 24 hours after you first use it.")
                     }
                 }
                 Section("Sync") {
@@ -165,7 +164,7 @@ struct SettingsHomeView: View {
                             }
                         ))
                     }
-                    LabeledContent("Active engine", value: AIEngine.availability().backend?.displayName ?? "Unavailable")
+                    LabeledContent("Active engine", value: AIEngine.availability().backend?.displayName ?? String(localized: "Unavailable"))
                     Text(aiFooter)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -175,7 +174,7 @@ struct SettingsHomeView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("Anonymous usage data, such as which screens and tools are used, helps us decide what to improve next. It never includes your documents, file names or anything you type.")
+                    Text("Anonymous usage analytics and crash reports (Google Firebase), such as which screens and tools are used, help us fix problems and decide what to improve next. They never include your documents, file names or anything you type. Turning this off stops both.")
                 }
                 Section("Legal") {
                     Link(destination: URL(string: "https://propdfeditor.online/terms.html")!) {
@@ -212,7 +211,10 @@ struct SettingsHomeView: View {
             .onChange(of: analyticsEnabled) { _, value in
                 if !value { AppAnalytics.settingChanged("usage_analytics", "off") }
                 AppAnalytics.isCollectionEnabled = value
-                if value { AppAnalytics.settingChanged("usage_analytics", "on") }
+                if value {
+                    AppAnalytics.settingChanged("usage_analytics", "on")
+                    AnalyticsUserProperties.refreshEnvironment()
+                }
             }
             .manageSubscriptionsSheet(isPresented: $showingManageSubscription)
         }

@@ -28,6 +28,8 @@ struct ImagesToPDFView: View {
     @State private var error: String?
     @State private var success: ToolSuccessResult?
     @State private var draggingID: UUID?
+    @State private var notice: String?
+    @State private var convertTask: Task<Void, Never>?
 
     static let maxImages = 50
 
@@ -115,8 +117,22 @@ struct ImagesToPDFView: View {
             } message: {
                 Text(error ?? "")
             }
-            .onDisappear { cleanupTemp() }
+            .alert("Image limit reached", isPresented: Binding(
+                get: { notice != nil }, set: { if !$0 { notice = nil } }
+            )) {
+                Button("OK") { notice = nil }
+            } message: {
+                Text(notice ?? "")
+            }
+            .onDisappear {
+                if let convertTask {
+                    convertTask.cancel()
+                } else {
+                    cleanupTemp()
+                }
+            }
         }
+        .interactiveDismissDisabled(isWorking)
         .trackScreen(.toolImagesToPDF)
     }
 
@@ -344,8 +360,13 @@ struct ImagesToPDFView: View {
                 photoItems = []
             }
             var failures = 0
+            var skipped = 0
             for item in items {
-                guard pages.count < Self.maxImages else { break }
+                guard pages.count < Self.maxImages else {
+                    skipped += 1
+                    loadingCount -= 1
+                    continue
+                }
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { failures += 1; continue }
                     let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
@@ -367,6 +388,7 @@ struct ImagesToPDFView: View {
                     ? "1 photo couldn't be loaded. It may still be downloading from iCloud."
                     : "\(failures) photos couldn't be loaded. They may still be downloading from iCloud."
             }
+            reportSkipped(skipped)
         }
     }
 
@@ -376,8 +398,13 @@ struct ImagesToPDFView: View {
         Task {
             defer { isLoadingPicks = false }
             var failures = 0
+            var skipped = 0
             for source in urls {
-                guard pages.count < Self.maxImages else { break }
+                guard pages.count < Self.maxImages else {
+                    skipped += 1
+                    loadingCount -= 1
+                    continue
+                }
                 let didStart = source.startAccessingSecurityScopedResource()
                 defer { if didStart { source.stopAccessingSecurityScopedResource() } }
                 let url = Self.tempDirectory.appending(path: "\(UUID().uuidString).\(source.pathExtension)")
@@ -398,6 +425,17 @@ struct ImagesToPDFView: View {
             if failures > 0 {
                 error = failures == 1 ? "1 file isn't a readable image." : "\(failures) files aren't readable images."
             }
+            reportSkipped(skipped)
+        }
+    }
+
+    private func reportSkipped(_ skipped: Int) {
+        guard skipped > 0 else { return }
+        let message = String(localized: "Only the first \(Self.maxImages) images were added.")
+        if let error {
+            self.error = error + " " + message
+        } else {
+            notice = message
         }
     }
 
@@ -428,13 +466,17 @@ struct ImagesToPDFView: View {
         progressText = "Preparing…"
         let started = Date()
 
-        Task {
-            defer { isWorking = false }
+        convertTask = Task {
+            defer {
+                isWorking = false
+                convertTask = nil
+            }
             var pdfPages = snapshot.map { ImagesToPDF.Page(url: $0.url, quarterTurns: $0.quarterTurns) }
             var ocrText: [String] = []
 
             if searchable {
                 for i in pdfPages.indices {
+                    if Task.isCancelled { break }
                     progressText = "Recognising text \(i + 1) of \(pdfPages.count)…"
                     let page = pdfPages[i]
                     if let image = await Task.detached(priority: .userInitiated, operation: { ImagesToPDF.renderedImage(for: page) }).value {
@@ -449,9 +491,16 @@ struct ImagesToPDFView: View {
             let output = Self.tempDirectory.appending(path: "\(UUID().uuidString).pdf")
             let pagesToWrite = pdfPages
             do {
-                let count = try await Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let work = Task.detached(priority: .userInitiated) {
                     try ImagesToPDF.write(pages: pagesToWrite, to: output, options: opts)
-                }.value
+                }
+                let count = try await withTaskCancellationHandler {
+                    try await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                try Task.checkCancellation()
                 let doc = try DocumentStorage.adoptGeneratedPDF(at: output, title: finalTitle, into: modelContext)
                 if searchable {
                     let joined = ocrText.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -469,6 +518,11 @@ struct ImagesToPDFView: View {
                     meteredFeature: nil
                 )
             } catch {
+                try? FileManager.default.removeItem(at: output)
+                if Task.isCancelled || error is CancellationError {
+                    for page in snapshot { try? FileManager.default.removeItem(at: page.url) }
+                    return
+                }
                 AppAnalytics.toolFailed(.imagesToPDF, error: error)
                 self.error = error.localizedDescription
             }

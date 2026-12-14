@@ -10,7 +10,7 @@ import SwiftData
 ///   terms highlighted, grouped by document.
 /// - Retrieval + answer (Apple Intelligence available): a streamed answer
 ///   that cites passages as [1], [2]; tapping a citation opens the document
-///   at the matching page.
+///   at the page the passage starts on, when that page is known.
 @MainActor
 @Observable
 final class LibraryAsk {
@@ -29,6 +29,7 @@ final class LibraryAsk {
         let documentTitle: String
         let passage: String
         let ordinal: Int
+        let pageIndex: Int?
     }
 
     private(set) var status: Status = .idle
@@ -36,7 +37,9 @@ final class LibraryAsk {
     private(set) var answer = ""
     private(set) var isAnswerStreaming = false
     private(set) var indexedPassages = 0
+    private(set) var indexedDocuments = 0
     private(set) var lastQuery = ""
+    private var hasRecordedUse = false
 
     private var task: Task<Void, Never>?
 
@@ -51,9 +54,10 @@ final class LibraryAsk {
     func refreshIndex(from documents: [Document]) async {
         if indexedPassages == 0 { status = .indexing }
         let snapshots = documents.compactMap { doc -> LibrarySearchIndex.Snapshot? in
-            guard let text = doc.ocrText, !text.isEmpty else { return nil }
-            return LibrarySearchIndex.Snapshot(id: doc.id, title: doc.title, text: text)
+            guard let text = doc.ocrText ?? LockedTextStore.text(for: doc.fileURL), !text.isEmpty else { return nil }
+            return LibrarySearchIndex.Snapshot(id: doc.id, title: doc.title, text: text, url: doc.fileURL)
         }
+        indexedDocuments = snapshots.count
         await LibrarySearchIndex.shared.update(with: snapshots)
         indexedPassages = await LibrarySearchIndex.shared.passageCount
         if status == .indexing { status = .idle }
@@ -80,7 +84,7 @@ final class LibraryAsk {
 
             self.sources = hits.enumerated().map { index, hit in
                 Source(id: index + 1, documentID: hit.documentID, documentTitle: hit.documentTitle,
-                       passage: hit.text, ordinal: hit.ordinal)
+                       passage: hit.text, ordinal: hit.ordinal, pageIndex: hit.pageIndex)
             }
 
             AppAnalytics.log(.librarySearch, [
@@ -97,6 +101,10 @@ final class LibraryAsk {
                 AIAnalyticsRun.unavailable(.askLibrary, reason: "no_model")
                 AppAnalytics.feature(.aiAskLibrary, [.aiBackend: "search_only"])
                 self.status = .done
+                return
+            }
+            guard self.hasRecordedUse || EntitlementStore.shared.canUse(.aiAction) else {
+                self.status = .failed(String(localized: "You've used today's free AI answers. The matching passages are shown below."))
                 return
             }
             let analytics = AIAnalyticsRun(.askLibrary, backend: generator.backend, [.count: hits.count])
@@ -131,6 +139,10 @@ final class LibraryAsk {
                 if Task.isCancelled { analytics.cancelled(); return }
                 self.status = .done
                 analytics.succeeded(outputChars: self.answer.count)
+                if !self.hasRecordedUse, !self.answer.isEmpty {
+                    self.hasRecordedUse = true
+                    EntitlementStore.shared.recordUse(.aiAction)
+                }
             } catch is CancellationError {
                 // A newer question or Stop superseded this one; its state
                 // belongs to the new task now.
@@ -162,29 +174,5 @@ final class LibraryAsk {
         default:
             return "\(ai.userMessage) The matching passages are shown below."
         }
-    }
-
-    // MARK: - Citation navigation
-
-    /// Finds the page a passage lives on by searching the PDF for its
-    /// opening words. Falls back to page 0.
-    nonisolated static func pageIndex(for passage: String, in url: URL) async -> Int {
-        await Task.detached(priority: .userInitiated) { () -> Int in
-            // `opened(at:)` applies a remembered password so citations into
-            // protected documents land on the right page instead of page 1.
-            guard let pdf = PDFDocument.opened(at: url), !pdf.isLocked else { return 0 }
-            // Take a distinctive probe: skip very short leading words, use
-            // up to 6 words so hyphenation and line breaks don't defeat it.
-            let words = passage.split(separator: " ").map(String.init)
-            for start in stride(from: 0, to: min(words.count, 30), by: 6) {
-                let probe = words[start..<min(start + 6, words.count)].joined(separator: " ")
-                guard probe.count >= 12 else { continue }
-                let matches = pdf.findString(probe, withOptions: [.caseInsensitive, .diacriticInsensitive])
-                if let page = matches.first?.pages.first {
-                    return pdf.index(for: page)
-                }
-            }
-            return 0
-        }.value
     }
 }

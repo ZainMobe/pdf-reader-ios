@@ -28,7 +28,7 @@ struct DropboxBrowserView: View {
                             Button {
                                 navigateUp()
                             } label: {
-                                Label("Up", systemImage: "chevron.left")
+                                Label("Up", systemImage: "chevron.backward")
                             }
                         }
                     }
@@ -106,7 +106,7 @@ struct DropboxBrowserView: View {
                 if importingID == entry.id {
                     ProgressView()
                 } else if entry.isFolder {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .foregroundStyle(.tertiary)
                         .font(.caption)
                 } else {
@@ -121,7 +121,7 @@ struct DropboxBrowserView: View {
     }
 
     private var importedToast: some View {
-        Text("Imported \(importedCount) \(importedCount == 1 ? "file" : "files")")
+        Text("Imported ^[\(importedCount) file](inflect: true)")
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, DesignSystem.Spacing.l)
             .padding(.vertical, DesignSystem.Spacing.m)
@@ -165,8 +165,8 @@ struct DropboxBrowserView: View {
         defer { importingID = nil }
         do {
             let url = try await DropboxService.download(path: entry.path)
+            defer { DropboxService.removeDownload(url) }
             try DocumentStorage.importPDF(from: url, into: modelContext)
-            try? FileManager.default.removeItem(at: url)
             AppAnalytics.log(.documentImported, [.source: AnalyticsSource.dropbox.rawValue, .kind: "pdf", .count: 1])
             AppAnalytics.feature(.dropboxBrowse, source: AnalyticsSource.dropbox.rawValue)
             Haptics.success()

@@ -8,9 +8,9 @@ import UIKit
 /// directly.
 ///
 /// Saves are debounced — annotation changes accumulate for a second before
-/// the document is written back to disk. All writes go through
-/// `NSFileCoordinator`, and the controller registers an `NSFilePresenter`
-/// so concurrent edits in other windows automatically refresh this view.
+/// the document is written back to disk on a serial background queue. All
+/// writes go through `NSFileCoordinator`, and the controller registers an
+/// `NSFilePresenter` so concurrent edits in other windows refresh this view.
 @MainActor
 @Observable
 final class ReaderController {
@@ -20,16 +20,33 @@ final class ReaderController {
     private var saveTask: Task<Void, Never>?
     private var presenter: PDFFilePresenter?
 
-    /// Stack of recently-added annotation groups. Each user action (highlight,
-    /// sticky note, ink, text, redaction, signature) appends one entry; undo
-    /// pops the most recent and removes those annotations. Cleared when the
-    /// document is reloaded from disk because the in-memory annotation
-    /// references no longer match the new PDFDocument.
-    private var undoStack: [[PDFAnnotation]] = []
+    private struct EditStep {
+        let undo: () -> Void
+        let redo: () -> Void
+    }
+
+    private struct TextBoxState {
+        let contents: String?
+        let font: UIFont?
+        let fontColor: UIColor?
+        let bounds: CGRect
+    }
+
+    /// History of annotation edits. Each user action (highlight, sticky note,
+    /// ink, text, redaction, signature, move, edit, delete) appends one entry.
+    /// Cleared when the document is reloaded from disk because the in-memory
+    /// annotation references no longer match the new PDFDocument.
+    private var undoStack: [EditStep] = []
+    private var redoStack: [EditStep] = []
 
     /// True when there's at least one annotation edit that can be reverted.
     /// Drives the visibility of the Reader's floating undo button.
     var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    private(set) var protection: PDFProtection = .unprotected
+    private var activeDocument: PDFDocument?
+    private var needsProtectionPersist = false
 
     /// Page to restore when the view first attaches (reading position).
     /// A router `pageToOpen` (citation, widget link) takes precedence.
@@ -61,6 +78,11 @@ final class ReaderController {
     /// the metadata-only notifications iCloud sends while a file uploads.
     private var lastKnownModification: Date?
 
+    private let saveQueue = DispatchQueue(label: "ReaderController.save", qos: .userInitiated)
+    private var saveSequence = 0
+    private var lastFinishedSave = 0
+    private var afterNextSave: [() -> Void] = []
+
     private static func modificationDate(of url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
     }
@@ -79,7 +101,7 @@ final class ReaderController {
         if isNewView, isSameDocument {
             // The host rebuilt the view: the undo stack references pages of
             // the old PDFDocument and would dangle.
-            undoStack.removeAll()
+            clearHistory()
         }
 
         // A citation or banner asked for a specific page of this document.
@@ -134,6 +156,27 @@ final class ReaderController {
             NSFileCoordinator.addFilePresenter(presenter)
             refreshPendingRedactionCount()
         }
+        if let document = pdfView.document, !document.isLocked, document !== activeDocument {
+            captureProtection(of: document, url: documentURL)
+        }
+    }
+
+    private func captureProtection(of document: PDFDocument, url: URL) {
+        activeDocument = document
+        protection = PDFProtection(document: document, url: url).resolvedForWriting()
+        needsProtectionPersist = protection.isEncrypted
+    }
+
+    private func persistProtectionIfNeeded(for url: URL) {
+        guard needsProtectionPersist else { return }
+        needsProtectionPersist = false
+        PDFProtection(
+            isEncrypted: protection.isEncrypted,
+            userPassword: nil,
+            ownerPassword: protection.ownerPassword,
+            permissions: protection.permissions,
+            hasOwnerRights: protection.hasOwnerRights
+        ).persist(for: url)
     }
 
     /// Releases the registered file presenter. Call from `onDisappear`.
@@ -166,13 +209,19 @@ final class ReaderController {
         return !selection.selectionsByLine().isEmpty
     }
 
+    var pageCount: Int { pdfView?.document?.pageCount ?? 0 }
+
     /// Navigates the underlying view to the page at the given index.
-    func goToPage(_ index: Int) {
+    @discardableResult
+    func goToPage(_ index: Int) -> Bool {
         guard
             let pdfView,
+            index >= 0,
+            index < pageCount,
             let page = pdfView.document?.page(at: index)
-        else { return }
+        else { return false }
         pdfView.go(to: page)
+        return true
     }
 
     /// Navigates to a point on a page, both given in PDF page space.
@@ -220,7 +269,13 @@ final class ReaderController {
     /// configured `HighlightColor`, one annotation per visual line.
     @discardableResult
     func highlightSelection() -> Bool {
+        markUpSelection(.highlight)
+    }
+
+    @discardableResult
+    func markUpSelection(_ subtype: PDFAnnotationSubtype) -> Bool {
         guard
+            protection.allows(.annotate),
             let pdfView,
             let selection = pdfView.currentSelection
         else {
@@ -232,24 +287,31 @@ final class ReaderController {
         let colorChoice = HighlightColor(
             rawValue: UserDefaults.standard.string(forKey: AppSettings.highlightColor) ?? ""
         ) ?? .yellow
-        let highlightColor = colorChoice.uiColor.withAlphaComponent(0.4)
+        let markupColor = subtype == .highlight ? colorChoice.uiColor.withAlphaComponent(0.4) : colorChoice.uiColor
 
         var added: [PDFAnnotation] = []
         for lineSelection in selection.selectionsByLine() {
             guard let page = lineSelection.pages.first else { continue }
             let bounds = lineSelection.bounds(for: page)
+            guard bounds.width > 0, bounds.height > 0 else { continue }
             let annotation = PDFAnnotation(
                 bounds: bounds,
-                forType: .highlight,
+                forType: subtype,
                 withProperties: nil
             )
-            annotation.color = highlightColor
+            annotation.color = markupColor
             annotation.contents = lineSelection.string
+            annotation.quadrilateralPoints = [
+                NSValue(cgPoint: CGPoint(x: 0, y: bounds.height)),
+                NSValue(cgPoint: CGPoint(x: bounds.width, y: bounds.height)),
+                NSValue(cgPoint: CGPoint(x: 0, y: 0)),
+                NSValue(cgPoint: CGPoint(x: bounds.width, y: 0)),
+            ]
             page.addAnnotation(annotation)
             added.append(annotation)
         }
         pdfView.clearSelection()
-        recordEdit(added)
+        recordAdded(added)
         scheduleSave()
         return !added.isEmpty
     }
@@ -271,6 +333,26 @@ final class ReaderController {
     /// Annotations the user can tap to edit and drag to move.
     static func isUserEditable(_ annotation: PDFAnnotation) -> Bool {
         isStickyNote(annotation) || isTextBox(annotation)
+    }
+
+    static func isUserMarkup(_ annotation: PDFAnnotation) -> Bool {
+        let markupTypes: Set<String> = [
+            "Text", "FreeText", "Highlight", "Underline", "StrikeOut", "Squiggly",
+            "Ink", "Stamp", "Square", "Circle", "Line",
+        ]
+        return markupTypes.contains(subtype(of: annotation))
+    }
+
+    static func markupTitle(for annotation: PDFAnnotation) -> String {
+        if PDFRedactor.isMark(annotation) { return String(localized: "Delete Redaction Mark?") }
+        switch subtype(of: annotation) {
+        case "Highlight": return String(localized: "Delete Highlight?")
+        case "Underline": return String(localized: "Delete Underline?")
+        case "StrikeOut": return String(localized: "Delete Strikethrough?")
+        case "Ink": return String(localized: "Delete Drawing?")
+        case "Stamp": return String(localized: "Delete Stamp or Signature?")
+        default: return String(localized: "Delete Annotation?")
+        }
     }
 
     /// The page in the middle of the viewport and the point of it that is
@@ -297,19 +379,36 @@ final class ReaderController {
     }
 
     /// Called by the page view when a drag has moved an annotation.
-    func annotationDidMove(_ annotation: PDFAnnotation) {
+    func annotationDidMove(_ annotation: PDFAnnotation, from oldBounds: CGRect) {
+        if let page = annotation.page {
+            let newBounds = annotation.bounds
+            record(EditStep(
+                undo: {
+                    page.removeAnnotation(annotation)
+                    annotation.bounds = oldBounds
+                    page.addAnnotation(annotation)
+                },
+                redo: {
+                    page.removeAnnotation(annotation)
+                    annotation.bounds = newBounds
+                    page.addAnnotation(annotation)
+                }
+            ))
+        }
         scheduleSave()
     }
 
-    /// Deletes a text box or sticky note.
+    /// Deletes any annotation the user added (markup, note, text, ink, stamp).
     func removeAnnotation(_ annotation: PDFAnnotation) {
+        guard protection.allows(.annotate), let page = annotation.page else { return }
         Haptics.impact(.light)
-        annotation.page?.removeAnnotation(annotation)
-        // Drop it from the undo history too, or Undo would later "remove"
-        // something that is already gone.
-        undoStack = undoStack
-            .map { group in group.filter { $0 !== annotation } }
-            .filter { !$0.isEmpty }
+        page.removeAnnotation(annotation)
+        record(EditStep(
+            undo: { page.addAnnotation(annotation) },
+            redo: { page.removeAnnotation(annotation) }
+        ))
+        refreshPDFView()
+        refreshPendingRedactionCount()
         scheduleSave()
     }
 
@@ -317,33 +416,37 @@ final class ReaderController {
     /// is looking at. The icon used to land in the middle of the page, on top
     /// of the very text it was commenting on.
     func addStickyNote(text: String) {
-        guard let pdfView, let anchor = viewportAnchor() else { return }
+        guard protection.allows(.annotate), let pdfView, let anchor = viewportAnchor() else { return }
         Haptics.impact(.light)
 
         let page = anchor.page
-        let pageBounds = page.bounds(for: pdfView.displayBox)
+        let box = pdfView.displayBox
+        let displaySize = page.displaySize(for: box)
+        let anchorPoint = page.displayPoint(fromPage: anchor.point, box: box)
         let noteSize = CGSize(width: 22, height: 22)
         let inset: CGFloat = 6
         var origin = CGPoint(
-            x: pageBounds.maxX - noteSize.width - inset,
-            y: min(max(anchor.point.y - noteSize.height / 2, pageBounds.minY + inset),
-                   pageBounds.maxY - noteSize.height - inset)
+            x: displaySize.width - noteSize.width - inset,
+            y: min(max(anchorPoint.y - noteSize.height / 2, inset),
+                   displaySize.height - noteSize.height - inset)
         )
         // Don't stack a new note exactly on an existing one.
-        let existing = page.annotations.filter { Self.isStickyNote($0) }.map(\.bounds)
+        let existing = page.annotations
+            .filter { Self.isStickyNote($0) }
+            .map { page.displayRect(fromPage: $0.bounds, box: box) }
         var attempts = 0
         while attempts < 20,
               existing.contains(where: { $0.intersects(CGRect(origin: origin, size: noteSize)) }) {
             origin.y -= noteSize.height + 4
-            if origin.y < pageBounds.minY + inset {
-                origin.y = pageBounds.maxY - noteSize.height - inset
+            if origin.y < inset {
+                origin.y = displaySize.height - noteSize.height - inset
                 origin.x -= noteSize.width + 4
             }
             attempts += 1
         }
 
         let annotation = PDFAnnotation(
-            bounds: CGRect(origin: origin, size: noteSize),
+            bounds: page.pageRect(fromDisplay: CGRect(origin: origin, size: noteSize), box: box),
             forType: .text,
             withProperties: nil
         )
@@ -352,29 +455,58 @@ final class ReaderController {
         annotation.color = UIColor.systemYellow.withAlphaComponent(0.8)
         annotation.iconType = .note
         page.addAnnotation(annotation)
-        recordEdit([annotation])
+        recordAdded([annotation])
         scheduleSave()
     }
 
     /// Replaces the text of a sticky note.
     func updateStickyNote(_ annotation: PDFAnnotation, text: String) {
+        guard protection.allows(.annotate) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        annotation.contents = trimmed.isEmpty ? "Note" : trimmed
+        let oldContents = annotation.contents
+        let newContents = trimmed.isEmpty ? "Note" : trimmed
+        guard oldContents != newContents else { return }
+        annotation.contents = newContents
         redraw(annotation)
+        record(EditStep(
+            undo: { [weak self] in
+                annotation.contents = oldContents
+                self?.redraw(annotation)
+            },
+            redo: { [weak self] in
+                annotation.contents = newContents
+                self?.redraw(annotation)
+            }
+        ))
         scheduleSave()
     }
 
-    /// Stamps a rasterized ink drawing across the entire page at `pageIndex`.
-    func stampInk(_ image: UIImage, onPageAt pageIndex: Int) {
+    private static func pageRect(fromNormalized rect: CGRect, on page: PDFPage) -> CGRect {
+        let size = page.displaySize(for: .cropBox)
+        let displayRect = CGRect(
+            x: rect.minX * size.width,
+            y: rect.minY * size.height,
+            width: rect.width * size.width,
+            height: rect.height * size.height
+        )
+        return page.pageRect(fromTopLeftDisplay: displayRect, box: .cropBox)
+    }
+
+    /// Stamps a rasterized ink drawing over the part of the page it was drawn on.
+    @discardableResult
+    func stampInk(_ image: UIImage, normalizedRect: CGRect, onPageAt pageIndex: Int) -> Bool {
         guard
+            protection.allows(.annotate),
             let pdfView,
             let page = pdfView.document?.page(at: pageIndex)
-        else { return }
-        let bounds = page.bounds(for: pdfView.displayBox)
-        let annotation = ImageStampAnnotation(image: image, bounds: bounds)
+        else { return false }
+        let bounds = Self.pageRect(fromNormalized: normalizedRect, on: page)
+        guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return false }
+        let annotation = ImageStampAnnotation(image: image, bounds: bounds, pageRotation: page.normalizedRotation)
         page.addAnnotation(annotation)
-        recordEdit([annotation])
+        recordAdded([annotation])
         scheduleSave()
+        return true
     }
 
     // MARK: - Edit (Pro)
@@ -410,7 +542,7 @@ final class ReaderController {
     @discardableResult
     func addText(_ content: String, fontSize: CGFloat? = nil, color: UIColor = .black) -> PDFAnnotation? {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let pdfView, let anchor = viewportAnchor(), !trimmed.isEmpty else { return nil }
+        guard protection.allows(.annotate), let pdfView, let anchor = viewportAnchor(), !trimmed.isEmpty else { return nil }
 
         let page = anchor.page
         let pageBounds = page.bounds(for: pdfView.displayBox)
@@ -433,7 +565,7 @@ final class ReaderController {
         annotation.color = .clear
         annotation.alignment = .left
         page.addAnnotation(annotation)
-        recordEdit([annotation])
+        recordAdded([annotation])
         scheduleSave()
         return annotation
     }
@@ -446,26 +578,46 @@ final class ReaderController {
             removeAnnotation(annotation)
             return
         }
-        guard let page = annotation.page else { return }
+        guard protection.allows(.annotate), let page = annotation.page else { return }
         let pageBounds = page.bounds(for: pdfView?.displayBox ?? .cropBox)
         let boxSize = Self.textBoxSize(for: trimmed, fontSize: fontSize, maxWidth: pageBounds.width * 0.9)
-        let old = annotation.bounds
+        let oldBounds = annotation.bounds
         var bounds = CGRect(
-            x: old.minX,
-            y: old.maxY - boxSize.height,
+            x: oldBounds.minX,
+            y: oldBounds.maxY - boxSize.height,
             width: boxSize.width,
             height: boxSize.height
         )
         bounds.origin.x = min(max(bounds.origin.x, pageBounds.minX), max(pageBounds.minX, pageBounds.maxX - bounds.width))
         bounds.origin.y = min(max(bounds.origin.y, pageBounds.minY), max(pageBounds.minY, pageBounds.maxY - bounds.height))
 
-        page.removeAnnotation(annotation)
-        annotation.contents = trimmed
-        annotation.font = .systemFont(ofSize: fontSize)
-        annotation.fontColor = color
-        annotation.bounds = bounds
-        page.addAnnotation(annotation)
+        let oldState = TextBoxState(
+            contents: annotation.contents,
+            font: annotation.font,
+            fontColor: annotation.fontColor,
+            bounds: oldBounds
+        )
+        let newState = TextBoxState(
+            contents: trimmed,
+            font: .systemFont(ofSize: fontSize),
+            fontColor: color,
+            bounds: bounds
+        )
+        Self.apply(newState, to: annotation, on: page)
+        record(EditStep(
+            undo: { Self.apply(oldState, to: annotation, on: page) },
+            redo: { Self.apply(newState, to: annotation, on: page) }
+        ))
         scheduleSave()
+    }
+
+    private static func apply(_ state: TextBoxState, to annotation: PDFAnnotation, on page: PDFPage) {
+        page.removeAnnotation(annotation)
+        annotation.contents = state.contents
+        annotation.font = state.font
+        annotation.fontColor = state.fontColor
+        annotation.bounds = state.bounds
+        page.addAnnotation(annotation)
     }
 
     // MARK: - Redaction (Pro)
@@ -486,19 +638,19 @@ final class ReaderController {
     /// Marks the current text selection for redaction. Nothing is removed
     /// until `applyRedactions` runs; marks can be undone like other edits.
     func redactSelection() {
-        guard let pdfView, let selection = pdfView.currentSelection else { return }
+        guard protection.allows(.modifyContent), let pdfView, let selection = pdfView.currentSelection else { return }
         let added = PDFRedactor.mark(selection: selection)
         pdfView.clearSelection()
         guard !added.isEmpty else { return }
         Haptics.impact(.light)
-        recordEdit(added)
+        recordAdded(added)
         refreshPendingRedactionCount()
         scheduleSave()
     }
 
     /// Marks a rectangle given in `PDFView` coordinates (from the drag overlay).
     func redactArea(inViewRect rect: CGRect) {
-        guard let pdfView else { return }
+        guard protection.allows(.modifyContent), let pdfView else { return }
         // Use the rect's centre to pick the page; clamp to that page's bounds
         // so a drag that leaves the page edge doesn't produce a giant mark.
         let centre = CGPoint(x: rect.midX, y: rect.midY)
@@ -509,7 +661,7 @@ final class ReaderController {
         let mark = PDFRedactor.mark(clamped, on: page)
         AppAnalytics.log(.redactionMarked, [.option: "area"])
         Haptics.impact(.light)
-        recordEdit([mark])
+        recordAdded([mark])
         refreshPendingRedactionCount()
         scheduleSave()
     }
@@ -517,18 +669,16 @@ final class ReaderController {
     /// Marks every occurrence of `text`. Returns (marks, pages).
     @discardableResult
     func redactOccurrences(of text: String) -> (marks: Int, pages: Int) {
-        guard let pdfView, let document = pdfView.document else { return (0, 0) }
+        guard protection.allows(.modifyContent), let pdfView, let document = pdfView.document else { return (0, 0) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return (0, 0) }
         let result = PDFRedactor.markOccurrences(of: trimmed, in: document)
         guard !result.marks.isEmpty else { return (0, 0) }
         Haptics.impact(.light)
-        recordEdit(result.marks)
+        recordAdded(result.marks)
         refreshPendingRedactionCount()
         // Force PDFView to repaint pages that gained marks.
-        let current = pdfView.currentPage
-        pdfView.document = document
-        if let current { pdfView.go(to: current) }
+        refreshPDFView()
         scheduleSave()
         return (result.marks.count, result.pages)
     }
@@ -536,11 +686,9 @@ final class ReaderController {
     func clearRedactionMarks() {
         guard let pdfView, let document = pdfView.document else { return }
         PDFRedactor.removeAllMarks(in: document)
-        undoStack.removeAll()
+        clearHistory()
         refreshPendingRedactionCount()
-        let current = pdfView.currentPage
-        pdfView.document = document
-        if let current { pdfView.go(to: current) }
+        refreshPDFView()
         scheduleSave()
     }
 
@@ -549,12 +697,14 @@ final class ReaderController {
     /// Works on a fresh `PDFDocument` loaded from disk (after flushing any
     /// pending annotation save) so rasterising can run off the main thread
     /// without racing the on-screen `PDFView`. The result is written back
-    /// through the file coordinator with the document's password intact,
+    /// through the file coordinator with the document's protection intact,
     /// then the view reloads.
     func applyRedactions() async throws -> PDFRedactor.Result {
         guard let url = documentURL else { throw PDFRedactor.RedactionError.nothingToApply }
+        try protection.require(.modifyContent)
         flushSave()
         let password = DocumentPasswordStore.password(for: url)
+        let savedProtection = protection
         let currentIndex = currentPageIndex
 
         let (result, data) = try await Task.detached(priority: .userInitiated) { () throws -> (PDFRedactor.Result, Data) in
@@ -563,11 +713,7 @@ final class ReaderController {
                 guard let password, pdf.unlock(withPassword: password) else { throw PDFRedactor.RedactionError.locked }
             }
             let result = try PDFRedactor.apply(to: pdf)
-            var options: [PDFDocumentWriteOption: Any] = [:]
-            if let password {
-                options[.userPasswordOption] = password
-                options[.ownerPasswordOption] = password
-            }
+            let options = savedProtection.writeOptions
             guard let data = options.isEmpty ? pdf.dataRepresentation() : pdf.dataRepresentation(options: options) else {
                 throw PDFRedactor.RedactionError.renderFailed(0)
             }
@@ -585,13 +731,15 @@ final class ReaderController {
 
         // Old annotation references are gone with the replaced pages, and the
         // on-screen document is about to be replaced by the file we just wrote.
-        undoStack.removeAll()
+        clearHistory()
         isDirty = false
         isRedactingArea = false
         lastKnownModification = Self.modificationDate(of: url)
+        persistProtectionIfNeeded(for: url)
         if let pdfView {
             let reloaded = PDFDocument.opened(at: url)
             reloaded?.delegate = ThemedDocumentDelegate.shared
+            if let reloaded { activeDocument = reloaded }
             pdfView.document = reloaded
             if let currentIndex, let page = pdfView.document?.page(at: min(currentIndex, (pdfView.document?.pageCount ?? 1) - 1)) {
                 pdfView.go(to: page)
@@ -605,32 +753,42 @@ final class ReaderController {
 
     // MARK: - Signing (Pro)
 
-    /// Places a signature image on a specific page using the supplied bounds
-    /// in PDF page coordinates. The caller (typically `SignaturePlacementSheet`)
-    /// computes the bounds based on the user's drag/resize gesture.
+    /// Places a signature image on a specific page. `normalizedRect` is the
+    /// signature's frame as fractions of the upright page preview (top-left
+    /// origin) that `SignaturePlacementSheet` showed the user.
+    @discardableResult
     func placeSignature(
         _ image: UIImage,
-        bounds: CGRect,
+        normalizedRect: CGRect,
         rotationDegrees: CGFloat,
         onPageAt pageIndex: Int
-    ) {
+    ) -> Bool {
         guard
+            protection.allows(.annotate),
             let pdfView,
             let page = pdfView.document?.page(at: pageIndex)
-        else { return }
+        else { return false }
+        let bounds = Self.pageRect(fromNormalized: normalizedRect, on: page)
+        guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return false }
         Haptics.impact(.medium)
         let annotation = ImageStampAnnotation(
             image: image,
             bounds: bounds,
-            rotationDegrees: rotationDegrees
+            rotationDegrees: rotationDegrees,
+            pageRotation: page.normalizedRotation
         )
         page.addAnnotation(annotation)
-        recordEdit([annotation])
+        recordAdded([annotation])
         scheduleSave()
 
         // Snap the reader to the page that just got a signature so the
         // user sees the result immediately.
         pdfView.go(to: page)
+        return true
+    }
+
+    func performAfterNextSave(_ action: @escaping () -> Void) {
+        afterNextSave.append(action)
     }
 
     // MARK: - Undo
@@ -638,36 +796,63 @@ final class ReaderController {
     /// Reverts the most recent annotation edit. The Reader's floating undo
     /// button calls this and observes `canUndo` to know when to show itself.
     func undoLastEdit() {
-        guard let last = undoStack.popLast() else { return }
+        guard let step = undoStack.popLast() else { return }
         Haptics.impact(.light)
+        step.undo()
+        redoStack.append(step)
+        refreshAfterHistoryChange()
+    }
 
-        for annotation in last {
-            annotation.page?.removeAnnotation(annotation)
-        }
+    func redoLastEdit() {
+        guard let step = redoStack.popLast() else { return }
+        Haptics.impact(.light)
+        step.redo()
+        undoStack.append(step)
+        refreshAfterHistoryChange()
+    }
 
-        // PDFView caches each page as a rendered image. In-place
-        // `removeAnnotation` doesn't reliably invalidate that cache, so
-        // the deleted mark stays visible even though it's gone from the
-        // model. Reassigning the same document instance forces a
-        // re-render; restoring the current page keeps the user where
-        // they were. Earlier undo-stack entries still reference valid
-        // page instances because the document instance is unchanged.
-        if let pdfView, let document = pdfView.document {
-            let currentPage = pdfView.currentPage
-            pdfView.document = document
-            if let currentPage {
-                pdfView.go(to: currentPage)
-            }
-        }
-
+    private func refreshAfterHistoryChange() {
+        refreshPDFView()
         // The undone edit may have been a redaction mark.
         refreshPendingRedactionCount()
         scheduleSave()
     }
 
-    private func recordEdit(_ annotations: [PDFAnnotation]) {
-        guard !annotations.isEmpty else { return }
-        undoStack.append(annotations)
+    /// PDFView caches each page as a rendered image. In-place
+    /// `removeAnnotation` doesn't reliably invalidate that cache, so a
+    /// deleted mark stays visible even though it's gone from the model.
+    /// Reassigning the same document instance forces a re-render; restoring
+    /// the current page keeps the user where they were. History entries
+    /// still reference valid page instances because the document instance
+    /// is unchanged.
+    private func refreshPDFView() {
+        guard let pdfView, let document = pdfView.document else { return }
+        let currentPage = pdfView.currentPage
+        pdfView.document = document
+        if let currentPage {
+            pdfView.go(to: currentPage)
+        }
+    }
+
+    private func recordAdded(_ annotations: [PDFAnnotation]) {
+        let placed = annotations.compactMap { annotation in
+            annotation.page.map { (annotation: annotation, page: $0) }
+        }
+        guard !placed.isEmpty else { return }
+        record(EditStep(
+            undo: { for item in placed { item.page.removeAnnotation(item.annotation) } },
+            redo: { for item in placed { item.page.addAnnotation(item.annotation) } }
+        ))
+    }
+
+    private func record(_ step: EditStep) {
+        undoStack.append(step)
+        redoStack.removeAll()
+    }
+
+    private func clearHistory() {
+        undoStack.removeAll()
+        redoStack.removeAll()
     }
 
     // MARK: - Save
@@ -676,7 +861,63 @@ final class ReaderController {
     func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        saveNow()
+        saveNow(synchronously: true)
+    }
+
+    func flushSaveOnLeave() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard let document = pdfView?.document ?? activeDocument, let url = documentURL else { return }
+        guard !saveNow(synchronously: true) else { return }
+        let message = saveError ?? Self.genericSaveFailure
+        saveError = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            self?.showLeaveFailureAlert(message: message, document: document, url: url)
+        }
+    }
+
+    private static var genericSaveFailure: String {
+        String(localized: "Your latest edits couldn't be saved to this PDF. Check available storage and try again.")
+    }
+
+    private func showLeaveFailureAlert(message: String, document: PDFDocument, url: URL) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard var top = scene?.keyWindow?.rootViewController else { return }
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        let alert = UIAlertController(
+            title: String(localized: "Your Latest Edits Weren't Saved"),
+            message: message,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: "Try Again"), style: .default) { [weak self] _ in
+            self?.retryLeaveSave(document: document, url: url)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Discard Edits"), style: .destructive))
+        top.present(alert, animated: true)
+    }
+
+    private func retryLeaveSave(document: PDFDocument, url: URL) {
+        let protection = self.protection
+        let outcome = saveQueue.sync {
+            Self.write(document, to: url, protection: protection, presenter: nil)
+        }
+        switch outcome {
+        case .saved:
+            isDirty = false
+            persistProtectionIfNeeded(for: url)
+            if let documentID { ThumbnailCache.shared.invalidate(documentID) }
+            onSaved?()
+        case .failed(let error):
+            showLeaveFailureAlert(
+                message: error?.localizedDescription ?? Self.genericSaveFailure,
+                document: document,
+                url: url
+            )
+        }
     }
 
     private func scheduleSave() {
@@ -685,31 +926,54 @@ final class ReaderController {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            self?.saveNow()
+            self?.saveNow(synchronously: false)
         }
     }
 
     /// Writes the document via `NSFileCoordinator` so concurrent saves from
     /// other windows on the same file are serialized. The presenter we own
     /// is passed in so we don't fire `presentedItemDidChange` on ourselves.
-    private func saveNow() {
+    @discardableResult
+    private func saveNow(synchronously: Bool) -> Bool {
         guard
             isDirty,
-            let pdfView,
-            let document = pdfView.document,
+            let document = pdfView?.document ?? activeDocument,
             let url = documentURL
-        else { return }
+        else { return true }
 
-        // PDFKit writes an unencrypted file by default, so saving an annotation
-        // onto a protected PDF would silently strip its password. Re-apply the
-        // password we hold for it; removing protection stays an explicit choice
-        // in Tools -> Remove Password.
-        var writeOptions: [PDFDocumentWriteOption: Any] = [:]
-        if let password = DocumentPasswordStore.password(for: url) {
-            writeOptions[.userPasswordOption] = password
-            writeOptions[.ownerPasswordOption] = password
+        isDirty = false
+        saveSequence += 1
+        let sequence = saveSequence
+        let protection = self.protection
+        let presenter = self.presenter
+
+        if synchronously {
+            let outcome = saveQueue.sync {
+                Self.write(document, to: url, protection: protection, presenter: presenter)
+            }
+            return finishSave(outcome, sequence: sequence, url: url)
         }
+        saveQueue.async { [weak self] in
+            let outcome = Self.write(document, to: url, protection: protection, presenter: presenter)
+            Task { @MainActor in
+                self?.finishSave(outcome, sequence: sequence, url: url)
+            }
+        }
+        return true
+    }
 
+    /// PDFKit writes an unencrypted file by default, so saving an annotation
+    /// onto a protected PDF would silently strip its password and
+    /// restrictions. The protection captured when the document was loaded is
+    /// re-applied; removing it stays an explicit choice in Tools -> Remove
+    /// Password.
+    nonisolated private static func write(
+        _ document: PDFDocument,
+        to url: URL,
+        protection: PDFProtection,
+        presenter: PDFFilePresenter?
+    ) -> ReaderSaveOutcome {
+        let options = protection.writeOptions
         let coordinator = NSFileCoordinator(filePresenter: presenter)
         var coordinationError: NSError?
         var didWrite = false
@@ -718,27 +982,47 @@ final class ReaderController {
             options: .forReplacing,
             error: &coordinationError
         ) { coordinatedURL in
-            if writeOptions.isEmpty {
+            if options.isEmpty {
                 didWrite = document.write(to: coordinatedURL)
             } else {
-                didWrite = document.write(to: coordinatedURL, withOptions: writeOptions)
+                didWrite = document.write(to: coordinatedURL, withOptions: options)
             }
         }
+        if let coordinationError { return .failed(coordinationError) }
+        return didWrite ? .saved : .failed(nil)
+    }
 
-        guard didWrite, coordinationError == nil else {
+    @discardableResult
+    private func finishSave(_ outcome: ReaderSaveOutcome, sequence: Int, url: URL) -> Bool {
+        let failure: Error?
+        let succeeded: Bool
+        switch outcome {
+        case .saved:
+            succeeded = true
+            failure = nil
+        case .failed(let error):
+            succeeded = false
+            failure = error
+        }
+        guard sequence > lastFinishedSave else { return succeeded }
+
+        guard succeeded else {
             AppAnalytics.log(.saveFailed, [
                 .source: AnalyticsSource.reader.rawValue,
-                .errorType: coordinationError.map { AppAnalytics.errorLabel($0) } ?? "write_failed",
-                .encrypted: !writeOptions.isEmpty,
+                .errorType: failure.map { AppAnalytics.errorLabel($0) } ?? "write_failed",
+                .encrypted: protection.isEncrypted,
             ])
+            guard sequence == saveSequence else { return false }
+            lastFinishedSave = sequence
             // Keep the edits marked dirty so the next flush retries, and let
             // the host surface the problem.
-            saveError = coordinationError?.localizedDescription
-                ?? "Your latest edits couldn't be saved to this PDF. Check available storage and try again."
-            return
+            isDirty = true
+            saveError = failure?.localizedDescription ?? Self.genericSaveFailure
+            return false
         }
-        isDirty = false
+        lastFinishedSave = sequence
         lastKnownModification = Self.modificationDate(of: url)
+        persistProtectionIfNeeded(for: url)
 
         // The first page may now look different (signature, ink, highlight,
         // redaction, etc.), so drop the cached library thumbnail and let the
@@ -746,7 +1030,11 @@ final class ReaderController {
         if let documentID {
             ThumbnailCache.shared.invalidate(documentID)
         }
+        let pending = afterNextSave
+        afterNextSave.removeAll()
+        pending.forEach { $0() }
         onSaved?()
+        return true
     }
 
     /// Called by our `PDFFilePresenter` when another writer modifies the file.
@@ -759,33 +1047,49 @@ final class ReaderController {
     /// that reload caught the file mid-coordination it replaced a perfectly
     /// good document with nothing, leaving a blank page view. So:
     ///
-    ///  * only reload when the file's modification date has moved on, and
+    ///  * only reload when the file's modification date has moved on,
     ///  * never replace what is on screen with a document that failed to load
-    ///    or has no pages.
+    ///    or has no pages, and
+    ///  * never throw away this window's own unsaved edits: they are written
+    ///    out instead, and the next change notification reloads as usual.
     private func reloadFromExternalChange() {
         guard let pdfView, let url = documentURL else { return }
         guard let modified = Self.modificationDate(of: url) else { return }
         if let lastKnownModification, modified <= lastKnownModification { return }
+        if isDirty || lastFinishedSave < saveSequence {
+            if isDirty {
+                saveTask?.cancel()
+                saveTask = nil
+                saveNow(synchronously: false)
+            }
+            return
+        }
         guard
             let reloaded = PDFDocument.opened(at: url),
             reloaded.isLocked || reloaded.pageCount > 0
         else { return }
         lastKnownModification = modified
 
-        // Annotation references in the undo stack belong to the soon-to-be
-        // replaced PDFDocument, so they'd dangle after the reload. Unsaved
-        // in-memory edits are superseded by the external write.
+        // Annotation references in the undo history belong to the
+        // soon-to-be replaced PDFDocument, so they'd dangle after the reload.
         let pageIndex = currentPageIndex
-        undoStack.removeAll()
-        isDirty = false
+        clearHistory()
         reloaded.delegate = ThemedDocumentDelegate.shared
         pdfView.document = reloaded
+        if !reloaded.isLocked {
+            captureProtection(of: reloaded, url: url)
+        }
         if let pageIndex, reloaded.pageCount > 0,
            let page = reloaded.page(at: min(pageIndex, reloaded.pageCount - 1)) {
             pdfView.go(to: page)
         }
         refreshPendingRedactionCount()
     }
+}
+
+nonisolated private enum ReaderSaveOutcome: Sendable {
+    case saved
+    case failed(Error?)
 }
 
 /// Lightweight `NSFilePresenter` that just forwards `presentedItemDidChange`
