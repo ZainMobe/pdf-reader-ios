@@ -8,13 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		6D403578434ADCB9DAE21B32 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = 4FF5D50D8D4D8B161371E384 /* FirebaseCrashlytics */; };
+		AD0B00052F00000100A1B2C3 /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = AD0B00032F00000100A1B2C3 /* GoogleMobileAds */; };
+		AD0B00062F00000100A1B2C3 /* GoogleUserMessagingPlatform in Frameworks */ = {isa = PBXBuildFile; productRef = AD0B00042F00000100A1B2C3 /* GoogleUserMessagingPlatform */; };
 		BF505F02306D48B40016AA74 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BF505EF8306D48B40016AA74 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BF506385306E12480016AA74 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = BF506384306E12480016AA74 /* RevenueCat */; };
 		BFA9AFB62FBD93B900EF62F7 /* SwiftyDropbox in Frameworks */ = {isa = PBXBuildFile; productRef = BFA9AFB52FBD93B900EF62F7 /* SwiftyDropbox */; };
 		FB1A00042F00000100A1B2C3 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = FB1A00022F00000100A1B2C3 /* FirebaseCore */; };
 		FB1A00052F00000100A1B2C3 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = FB1A00032F00000100A1B2C3 /* FirebaseAnalytics */; };
-		AD0B00052F00000100A1B2C3 /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = AD0B00032F00000100A1B2C3 /* GoogleMobileAds */; };
-		AD0B00062F00000100A1B2C3 /* GoogleUserMessagingPlatform in Frameworks */ = {isa = PBXBuildFile; productRef = AD0B00042F00000100A1B2C3 /* GoogleUserMessagingPlatform */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -513,7 +513,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 1.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -557,7 +557,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 1.3;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -607,6 +607,22 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		AD0B00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/swift-package-manager-google-mobile-ads.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 13.13.0;
+			};
+		};
+		AD0B00022F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/swift-package-manager-google-user-messaging-platform.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 3.1.0;
+			};
+		};
 		BF506383306E12480016AA74 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm.git";
@@ -631,22 +647,6 @@
 				minimumVersion = 13.1.0;
 			};
 		};
-		AD0B00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/googleads/swift-package-manager-google-mobile-ads.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 13.13.0;
-			};
-		};
-		AD0B00022F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/googleads/swift-package-manager-google-user-messaging-platform.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 3.1.0;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -654,6 +654,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB1A00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseCrashlytics;
+		};
+		AD0B00032F00000100A1B2C3 /* GoogleMobileAds */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AD0B00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */;
+			productName = GoogleMobileAds;
+		};
+		AD0B00042F00000100A1B2C3 /* GoogleUserMessagingPlatform */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AD0B00022F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */;
+			productName = GoogleUserMessagingPlatform;
 		};
 		BF506384306E12480016AA74 /* RevenueCat */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -674,16 +684,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = FB1A00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseAnalytics;
-		};
-		AD0B00032F00000100A1B2C3 /* GoogleMobileAds */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AD0B00012F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */;
-			productName = GoogleMobileAds;
-		};
-		AD0B00042F00000100A1B2C3 /* GoogleUserMessagingPlatform */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AD0B00022F00000100A1B2C3 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */;
-			productName = GoogleUserMessagingPlatform;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

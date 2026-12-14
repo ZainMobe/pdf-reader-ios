@@ -127,6 +127,18 @@
         }
       }
     },
+    "NSUserTrackingUsageDescription" : {
+      "comment" : "Privacy - Tracking Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This lets ads in PDF Editor be more relevant to you. Your documents are never used or shared. Choose Ask App Not to Track and you still get ads, just less personalized."
+          }
+        }
+      }
+    },
     "Scan Document" : {
 
     },
