@@ -37,7 +37,7 @@ extension PDFOperations {
 
         let document = Document(
             id: target.id,
-            title: replaceOriginal ? sourceTitle : "\(sourceTitle) (Flattened)",
+            title: replaceOriginal ? sourceTitle : String(localized: "\(sourceTitle) (Flattened)"),
             filename: target.filename,
             fileSize: outcome.fileSize,
             pageCount: outcome.pageCount

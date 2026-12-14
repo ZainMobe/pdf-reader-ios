@@ -840,7 +840,6 @@ struct ReaderView: View {
                 proItem("Extract Data", systemImage: "tablecells", feature: .aiAction)
             }
             Button {
-                // Auto-Fill charges its free-tier use on Apply.
                 logAITap(.formFill)
                 withCloudConsent {
                     if entitlements.canUse(.aiAction) {

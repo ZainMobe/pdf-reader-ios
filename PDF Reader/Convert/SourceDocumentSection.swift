@@ -101,7 +101,7 @@ private struct SourceDocumentRow: View {
             }.value
         }
         .sheet(isPresented: $showingPassword) {
-            PasswordPromptSheet(error: passwordError) { password in
+            PasswordPromptSheet(error: passwordError) { password, _ in
                 unlock(with: password)
             }
         }

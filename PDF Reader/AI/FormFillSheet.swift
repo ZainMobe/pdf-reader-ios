@@ -102,7 +102,7 @@ struct FormFillSheet: View {
                     onApplied()
                 }
             } label: {
-                Text("Apply \(acceptedCount) Suggestion\(acceptedCount == 1 ? "" : "s")")
+                Text("Apply ^[\(acceptedCount) Suggestion](inflect: true)")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, DesignSystem.Spacing.s)
             }

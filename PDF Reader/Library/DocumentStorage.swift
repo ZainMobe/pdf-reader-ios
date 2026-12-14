@@ -111,7 +111,7 @@ enum DocumentStorage {
         var errorDescription: String? {
             switch self {
             case .copyFailed(let error): "Couldn't copy PDF: \(error.localizedDescription)"
-            case .notReadable: "PDF couldn't be read."
+            case .notReadable: "This file isn't a readable PDF. It may be damaged, or it may be a different kind of file."
             }
         }
     }

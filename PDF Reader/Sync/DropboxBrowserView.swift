@@ -166,7 +166,12 @@ struct DropboxBrowserView: View {
         do {
             let url = try await DropboxService.download(path: entry.path)
             defer { DropboxService.removeDownload(url) }
-            try DocumentStorage.importPDF(from: url, into: modelContext)
+            let knownIDs = Set((try? modelContext.fetch(FetchDescriptor<Document>()))?.map(\.id) ?? [])
+            let imported = try DocumentStorage.importPDF(from: url, into: modelContext)
+            if knownIDs.contains(imported.id) {
+                self.error = String(localized: "\u{201C}\(imported.title)\u{201D} is already in your Library.")
+                return
+            }
             AppAnalytics.log(.documentImported, [.source: AnalyticsSource.dropbox.rawValue, .kind: "pdf", .count: 1])
             AppAnalytics.feature(.dropboxBrowse, source: AnalyticsSource.dropbox.rawValue)
             Haptics.success()

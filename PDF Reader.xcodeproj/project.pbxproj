@@ -31,6 +31,13 @@
 			remoteGlobalIDString = A7E1D00F306F000000C1A0AB;
 			remoteInfo = PDFWidgets;
 		};
+		A7E1D00F306F000000C1A0B7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BFA9AAAB2FBC091400EF62F7 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BFA9AAB22FBC091400EF62F7;
+			remoteInfo = "PDF Reader";
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -50,6 +57,7 @@
 
 /* Begin PBXFileReference section */
 		BF505EF8306D48B40016AA74 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A7E1D00F306F000000C1A0B1 /* PDFReaderTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PDFReaderTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PDFWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BFA9AAB32FBC091400EF62F7 /* PDF Reader.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "PDF Reader.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -87,6 +95,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		A7E1D00F306F000000C1A0B2 /* PDFReaderTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PDFReaderTests;
+			sourceTree = "<group>";
+		};
 		BF505EF9306D48B40016AA74 /* ShareExtension */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -115,6 +128,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		A7E1D00F306F000000C1A0B4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A7E1D00F306F000000C1A0A9 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -150,6 +170,7 @@
 				BFA9AAB52FBC091400EF62F7 /* PDF Reader */,
 				BF505EF9306D48B40016AA74 /* ShareExtension */,
 				A7E1D00F306F000000C1A0A7 /* PDFWidgets */,
+				A7E1D00F306F000000C1A0B2 /* PDFReaderTests */,
 				BFA9AAB42FBC091400EF62F7 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -160,6 +181,7 @@
 				BFA9AAB32FBC091400EF62F7 /* PDF Reader.app */,
 				BF505EF8306D48B40016AA74 /* ShareExtension.appex */,
 				A7E1D00F306F000000C1A0A1 /* PDFWidgets.appex */,
+				A7E1D00F306F000000C1A0B1 /* PDFReaderTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -167,6 +189,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		A7E1D00F306F000000C1A0B6 /* PDFReaderTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A7E1D00F306F000000C1A0BB /* Build configuration list for PBXNativeTarget "PDFReaderTests" */;
+			buildPhases = (
+				A7E1D00F306F000000C1A0B3 /* Sources */,
+				A7E1D00F306F000000C1A0B4 /* Frameworks */,
+				A7E1D00F306F000000C1A0B5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A7E1D00F306F000000C1A0B8 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A7E1D00F306F000000C1A0B2 /* PDFReaderTests */,
+			);
+			name = PDFReaderTests;
+			packageProductDependencies = (
+			);
+			productName = PDFReaderTests;
+			productReference = A7E1D00F306F000000C1A0B1 /* PDFReaderTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		A7E1D00F306F000000C1A0AB /* PDFWidgets */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A7E1D00F306F000000C1A0AE /* Build configuration list for PBXNativeTarget "PDFWidgets" */;
@@ -258,6 +303,10 @@
 					A7E1D00F306F000000C1A0AB = {
 						CreatedOnToolsVersion = 27.0;
 					};
+					A7E1D00F306F000000C1A0B6 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = BFA9AAB22FBC091400EF62F7;
+					};
 					BFA9AAB22FBC091400EF62F7 = {
 						CreatedOnToolsVersion = 26.5;
 					};
@@ -291,11 +340,19 @@
 				BFA9AAB22FBC091400EF62F7 /* PDF Reader */,
 				BF505EF7306D48B40016AA74 /* ShareExtension */,
 				A7E1D00F306F000000C1A0AB /* PDFWidgets */,
+				A7E1D00F306F000000C1A0B6 /* PDFReaderTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		A7E1D00F306F000000C1A0B5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A7E1D00F306F000000C1A0AA /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -342,6 +399,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		A7E1D00F306F000000C1A0B3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A7E1D00F306F000000C1A0A8 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -366,6 +430,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		A7E1D00F306F000000C1A0B8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BFA9AAB22FBC091400EF62F7 /* PDF Reader */;
+			targetProxy = A7E1D00F306F000000C1A0B7 /* PBXContainerItemProxy */;
+		};
 		BF505F01306D48B40016AA74 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = BF505EF7306D48B40016AA74 /* ShareExtension */;
@@ -379,6 +448,50 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		A7E1D00F306F000000C1A0B9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5P7HEMT4DQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.wappltd.PDF-Reader.Tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDF Reader.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PDF Reader";
+			};
+			name = Debug;
+		};
+		A7E1D00F306F000000C1A0BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5P7HEMT4DQ;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.wappltd.PDF-Reader.Tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDF Reader.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PDF Reader";
+			};
+			name = Release;
+		};
 		A7E1D00F306F000000C1A0AC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -719,6 +832,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		A7E1D00F306F000000C1A0BB /* Build configuration list for PBXNativeTarget "PDFReaderTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A7E1D00F306F000000C1A0B9 /* Debug */,
+				A7E1D00F306F000000C1A0BA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A7E1D00F306F000000C1A0AE /* Build configuration list for PBXNativeTarget "PDFWidgets" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

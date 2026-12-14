@@ -8,6 +8,7 @@ struct DocumentInfoSheet: View {
     let document: Document
     @State private var pdfAttributes: [String: Any] = [:]
     @State private var loaded = false
+    @State private var hasDeviceText = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -35,10 +36,10 @@ struct DocumentInfoSheet: View {
                     }
                 }
                 Section("Status") {
-                    InfoRow(label: "Favorite", value: document.isFavorite ? "Yes" : "No")
-                    InfoRow(label: "Signed", value: document.isSigned ? "Yes" : "No")
-                    InfoRow(label: "Searchable (OCR)", value: document.ocrText != nil ? "Yes" : "No")
-                    InfoRow(label: "Unread", value: document.isUnread ? "Yes" : "No")
+                    InfoRow(label: "Favorite", value: yesNo(document.isFavorite))
+                    InfoRow(label: "Signed", value: yesNo(document.isSigned))
+                    InfoRow(label: "Searchable (OCR)", value: yesNo(document.ocrText != nil || hasDeviceText))
+                    InfoRow(label: "Unread", value: yesNo(document.isUnread))
                 }
                 if loaded {
                     if metadataRows.isEmpty {
@@ -95,6 +96,7 @@ struct DocumentInfoSheet: View {
 
     private func loadAttributes() {
         defer { loaded = true }
+        hasDeviceText = document.ocrText == nil && LockedTextStore.text(for: document.fileURL) != nil
         guard
             let pdf = PDFDocument.opened(at: document.fileURL),
             let attrs = pdf.documentAttributes
@@ -116,13 +118,17 @@ struct DocumentInfoSheet: View {
     }
 }
 
+private func yesNo(_ value: Bool) -> String {
+    value ? String(localized: "Yes") : String(localized: "No")
+}
+
 private struct InfoRow: View {
     let label: String
     let value: String
 
     var body: some View {
         HStack(alignment: .top) {
-            Text(label)
+            Text(LocalizedStringKey(label))
                 .foregroundStyle(.secondary)
             Spacer()
             Text(value)

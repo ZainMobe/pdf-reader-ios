@@ -728,6 +728,13 @@ struct LibraryHomeView: View {
         } label: {
             Label("Duplicate", systemImage: "plus.square.on.square")
         }
+        if doc.ocrText == nil && !isProcessingScan {
+            Button {
+                makeSearchable(doc)
+            } label: {
+                Label("Make Searchable (OCR)", systemImage: "text.viewfinder")
+            }
+        }
         ShareLink(item: doc.shareItem, preview: doc.sharePreview) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
@@ -753,6 +760,56 @@ struct LibraryHomeView: View {
         }
         doc.tags = tags
         AppAnalytics.libraryAction(.tags, [.option: "toggle"])
+    }
+
+    private func makeSearchable(_ doc: Document) {
+        let url = doc.fileURL
+        scanTask = Task {
+            isProcessingScan = true
+            defer {
+                isProcessingScan = false
+                scanTask = nil
+            }
+            let output = FileManager.default.temporaryDirectory.appending(path: "searchable-\(UUID().uuidString).pdf")
+            defer { try? FileManager.default.removeItem(at: output) }
+            do {
+                await DocumentStorage.ensureDownloaded(at: url)
+                let protection = PDFProtection.capture(at: url).resolvedForWriting()
+                let text = try await OCRPipeline.addTextLayer(toPDFAt: url, writingTo: output, protection: protection)
+                try Self.replaceCoordinated(url, with: output)
+                protection.persist(for: url)
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if protection.isEncrypted {
+                    if !trimmed.isEmpty { LockedTextStore.store(text, for: url) }
+                } else {
+                    doc.ocrText = trimmed.isEmpty ? nil : text
+                }
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    doc.fileSize = Int64(size)
+                }
+                try? modelContext.save()
+                Haptics.success()
+                if trimmed.isEmpty {
+                    importError = String(localized: "No text was found on these pages.")
+                }
+            } catch is CancellationError {
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
+    nonisolated private static func replaceCoordinated(_ url: URL, with newFile: URL) throws {
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
+            do {
+                _ = try FileManager.default.replaceItemAt(target, withItemAt: newFile)
+            } catch {
+                writeError = error
+            }
+        }
+        if let error = coordinationError ?? writeError { throw error }
     }
 
     private func duplicate(_ doc: Document) {

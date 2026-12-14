@@ -10,9 +10,9 @@ enum PageRange {
 
         var errorDescription: String? {
             switch self {
-            case .empty: "Enter at least one page."
-            case .invalid(let token): "\"\(token)\" isn't a valid page or range."
-            case .outOfRange(let page, let max): "Page \(page) doesn't exist. This document has \(max) pages."
+            case .empty: String(localized: "Enter at least one page.")
+            case .invalid(let token): String(localized: "\u{201C}\(token)\u{201D} isn't a valid page or range.")
+            case .outOfRange(let page, let max): String(localized: "Page \(page) doesn't exist. This document has ^[\(max) page](inflect: true).")
             }
         }
     }
@@ -78,7 +78,7 @@ enum PageRange {
 
     /// Human summary for a selection, e.g. "Pages 1-3, 5".
     static func describe(_ indices: [Int]) -> String {
-        guard !indices.isEmpty else { return "No pages" }
+        guard !indices.isEmpty else { return String(localized: "No pages") }
         var parts: [String] = []
         var start = indices[0], prev = indices[0]
         for i in indices.dropFirst() {
@@ -87,6 +87,7 @@ enum PageRange {
             start = i; prev = i
         }
         parts.append(start == prev ? "\(start + 1)" : "\(start + 1)-\(prev + 1)")
-        return (indices.count == 1 ? "Page " : "Pages ") + parts.joined(separator: ", ")
+        let list = parts.joined(separator: ", ")
+        return indices.count == 1 ? String(localized: "Page \(list)") : String(localized: "Pages \(list)")
     }
 }
