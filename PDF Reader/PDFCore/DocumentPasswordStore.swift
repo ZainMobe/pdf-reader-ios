@@ -101,6 +101,44 @@ nonisolated enum DocumentPasswordStore {
         lock.unlock()
 
         SecItemDelete(baseQuery(key) as CFDictionary)
+        removeOwnerSecret(for: url)
+    }
+
+    nonisolated struct OwnerSecret: Codable, Sendable {
+        var ownerPassword: String
+        var permissions: UInt
+    }
+
+    static func ownerSecret(for url: URL) -> OwnerSecret? {
+        guard let raw = readKeychain(ownerKey(url)), let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(OwnerSecret.self, from: data)
+    }
+
+    static func storeOwnerSecret(_ secret: OwnerSecret, for url: URL) {
+        guard
+            let encoded = try? JSONEncoder().encode(secret),
+            let data = String(data: encoded, encoding: .utf8)?.data(using: .utf8)
+        else { return }
+        var query = baseQuery(ownerKey(url))
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(query as CFDictionary, nil)
+        }
+    }
+
+    static func removeOwnerSecret(for url: URL) {
+        SecItemDelete(baseQuery(ownerKey(url)) as CFDictionary)
+    }
+
+    static func moveSecrets(from source: URL, to destination: URL) {
+        if let password = password(for: source) { store(password, for: destination) }
+        if let secret = ownerSecret(for: source) { storeOwnerSecret(secret, for: destination) }
+    }
+
+    private static func ownerKey(_ url: URL) -> String {
+        url.lastPathComponent + ".owner"
     }
 
     // MARK: - Keychain plumbing
