@@ -175,7 +175,7 @@ struct PDFToImagesView: View {
             return
         }
         let fmt = format, dpi = resolution.dpi, dest = destination
-        let baseName = DocumentStorage.sanitizedTitle(doc.title)
+        let baseName = String(NamedPDF.fileName(for: doc.title).dropLast(4))
         isWorking = true
         progress = 0
         progressText = "Preparing…"

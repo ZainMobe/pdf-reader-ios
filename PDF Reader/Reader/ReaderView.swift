@@ -188,9 +188,12 @@ struct ReaderView: View {
                 let r = controller.redactOccurrences(of: findRedactText)
                 if r.marks > 0 { entitlements.recordUse(.editing) }
                 AppAnalytics.log(.redactionMarked, [.option: "find", .marks: r.marks, .pages: r.pages])
+                let unlocatedNote = r.unlocated == 0 ? "" : " \(r.unlocated) more \(r.unlocated == 1 ? "match was" : "matches were") found but can't be located precisely on the page. Cover \(r.unlocated == 1 ? "it" : "them") with Mark an Area."
                 findRedactResult = r.marks == 0
-                    ? "No matches for \"\(findRedactText)\"."
-                    : "Marked \(r.marks) \(r.marks == 1 ? "match" : "matches") on \(r.pages) \(r.pages == 1 ? "page" : "pages"). Review them, then choose Apply Redactions."
+                    ? (r.unlocated == 0
+                        ? "No matches for \"\(findRedactText)\"."
+                        : "Found \(r.unlocated) \(r.unlocated == 1 ? "match" : "matches") for \"\(findRedactText)\", but \(r.unlocated == 1 ? "it" : "they") can't be located precisely on the page. Nothing was marked. Cover \(r.unlocated == 1 ? "it" : "them") with Mark an Area.")
+                    : "Marked \(r.marks) \(r.marks == 1 ? "match" : "matches") on \(r.pages) \(r.pages == 1 ? "page" : "pages")." + unlocatedNote + " Review them, then choose Apply Redactions."
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -671,6 +674,7 @@ struct ReaderView: View {
             Button {
                 // Charged when the page editor saves, not on Cancel.
                 if entitlements.canUse(.editing) {
+                    controller.flushSave()
                     showingPageEditor = true
                 } else {
                     paywallSource = .reader

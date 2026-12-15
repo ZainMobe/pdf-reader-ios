@@ -15,7 +15,7 @@ extension SubscriptionTier {
     static let monthly = SubscriptionTier(
         id: "com.wappltd.pdf.pro.monthly",
         displayName: "Monthly",
-        priceText: "$4.99",
+        priceText: "$2.99",
         billingDescription: "Billed monthly",
         isPopular: false
     )
@@ -23,8 +23,8 @@ extension SubscriptionTier {
     static let yearly = SubscriptionTier(
         id: "com.wappltd.pdf.pro.yearly",
         displayName: "Annual",
-        priceText: "$39.99",
-        billingDescription: "Save 33% · Billed yearly",
+        priceText: "$29.99",
+        billingDescription: "Save 16% · Billed yearly",
         isPopular: true
     )
 

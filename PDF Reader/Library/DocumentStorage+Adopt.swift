@@ -57,7 +57,6 @@ extension DocumentStorage {
         s = s.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        s = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         if s.count > 120 { s = String(s.prefix(120)).trimmingCharacters(in: .whitespaces) }
         return s.isEmpty ? fallback : s
     }

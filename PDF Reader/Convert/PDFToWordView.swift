@@ -128,7 +128,7 @@ struct PDFToWordView: View {
         let isWord = format == .word
         let ext = format.fileExtension
         let embed = embedScans
-        let baseName = DocumentStorage.sanitizedTitle(doc.title)
+        let baseName = String(NamedPDF.fileName(for: doc.title).dropLast(4))
         let ocrFallback = doc.ocrText
         let pageCount = doc.pageCount
         let resultTitle = format.resultTitle

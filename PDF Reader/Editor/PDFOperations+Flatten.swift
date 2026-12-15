@@ -22,10 +22,21 @@ extension PDFOperations {
         try ensureUnlocked(pdf)
 
         var annotationCount = 0
+        var links: [(pageIndex: Int, annotation: PDFAnnotation)] = []
         for i in 0..<pdf.pageCount {
-            annotationCount += pdf.page(at: i)?.annotations.count ?? 0
+            guard let page = pdf.page(at: i) else { continue }
+            for annotation in page.annotations {
+                switch annotation.type {
+                case "Link": links.append((i, annotation))
+                case "Popup": break
+                default: annotationCount += 1
+                }
+            }
         }
         guard annotationCount > 0 else { throw FlattenError.nothingToFlatten }
+        for link in links {
+            pdf.page(at: link.pageIndex)?.removeAnnotation(link.annotation)
+        }
 
         let newID = UUID()
         let filename = "\(newID.uuidString).pdf"
@@ -38,6 +49,7 @@ extension PDFOperations {
         }
         // Through a scratch file, so the Library never holds a half-written PDF.
         try write(pdf, to: url, options: options)
+        restoreLinks(links, from: pdf, into: url, password: DocumentPasswordStore.password(for: source.fileURL), options: options)
 
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
         let document = Document(
@@ -66,5 +78,40 @@ extension PDFOperations {
             DocumentStorage.delete(source, in: context)
         }
         return document
+    }
+
+    private static func restoreLinks(
+        _ links: [(pageIndex: Int, annotation: PDFAnnotation)],
+        from source: PDFDocument,
+        into url: URL,
+        password: String?,
+        options: [PDFDocumentWriteOption: Any]
+    ) {
+        guard !links.isEmpty, let output = PDFDocument(url: url) else { return }
+        if output.isLocked, let password { _ = output.unlock(withPassword: password) }
+        guard !output.isLocked else { return }
+        for link in links {
+            guard let page = output.page(at: link.pageIndex) else { continue }
+            let copy = PDFAnnotation(bounds: link.annotation.bounds, forType: .link, withProperties: nil)
+            if let url = link.annotation.url ?? (link.annotation.action as? PDFActionURL)?.url {
+                copy.url = url
+            } else if let destination = link.annotation.destination ?? (link.annotation.action as? PDFActionGoTo)?.destination,
+                      let targetPage = destination.page,
+                      case let index = source.index(for: targetPage), index >= 0,
+                      let mapped = output.page(at: index) {
+                copy.destination = PDFDestination(page: mapped, at: destination.point)
+            } else {
+                continue
+            }
+            page.addAnnotation(copy)
+        }
+        var rewrite = options
+        rewrite.removeValue(forKey: .burnInAnnotationsOption)
+        let scratch = scratchURL()
+        let wrote = rewrite.isEmpty ? output.write(to: scratch) : output.write(to: scratch, withOptions: rewrite)
+        guard wrote, (try? FileManager.default.replaceItemAt(url, withItemAt: scratch)) != nil else {
+            try? FileManager.default.removeItem(at: scratch)
+            return
+        }
     }
 }

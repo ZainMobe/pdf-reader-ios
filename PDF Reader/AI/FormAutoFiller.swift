@@ -190,6 +190,11 @@ final class FormAutoFiller {
             return
         }
 
+        guard !pdf.isEditingRestricted else {
+            state = .failed(ProtectedPDFError.ownerRestricted.localizedDescription)
+            return
+        }
+
         let textWidgetType = PDFAnnotationWidgetSubtype.text.rawValue
         var applied = 0
         for suggestion in suggestions where suggestion.accepted && !suggestion.suggestedValue.isEmpty {
@@ -211,11 +216,7 @@ final class FormAutoFiller {
         // PDFKit writes an unencrypted file by default. `opened(at:)` unlocked
         // a protected form with its stored password, so re-apply it or the
         // save would silently strip the protection.
-        var writeOptions: [PDFDocumentWriteOption: Any] = [:]
-        if let password = DocumentPasswordStore.password(for: documentURL) {
-            writeOptions[.userPasswordOption] = password
-            writeOptions[.ownerPasswordOption] = password
-        }
+        let writeOptions = pdf.preservingWriteOptions(password: DocumentPasswordStore.password(for: documentURL))
 
         // Coordinate the write so a Reader window currently showing this
         // document refreshes via its NSFilePresenter and any concurrent

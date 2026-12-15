@@ -18,7 +18,6 @@ struct LibraryHomeView: View {
     @AppStorage("settings.libraryViewMode")
     private var libraryViewModeRaw: String = LibraryViewMode.grid.rawValue
 
-    @State private var showingImporter = false
     @State private var showingScanner = false
     @State private var showingFolderManager = false
     @State private var importError: String?
@@ -45,7 +44,7 @@ struct LibraryHomeView: View {
     private let incomingRouter = IncomingFileRouter.shared
     private let syncMonitor = ICloudSyncMonitor.shared
 
-    private let columns = [GridItem(.adaptive(minimum: 180), spacing: DesignSystem.Spacing.l)]
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: DesignSystem.Spacing.l)]
 
     private var viewMode: LibraryViewMode {
         LibraryViewMode(rawValue: libraryViewModeRaw) ?? .grid
@@ -196,12 +195,6 @@ struct LibraryHomeView: View {
             .navigationDestination(for: Document.self) { doc in
                 ReaderView(document: doc)
             }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: [.pdf, .image],
-                allowsMultipleSelection: true,
-                onCompletion: handleImport
-            )
             .fullScreenCover(isPresented: $showingScanner) {
                 ScannerLauncher(onCompletion: handleScan)
             }
@@ -390,9 +383,9 @@ struct LibraryHomeView: View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             result = result.filter { doc in
-                doc.title.localizedCaseInsensitiveContains(trimmed)
-                    || (doc.ocrText?.localizedCaseInsensitiveContains(trimmed) ?? false)
-                    || (doc.tags ?? []).contains { $0.name.localizedCaseInsensitiveContains(trimmed) }
+                doc.title.localizedStandardContains(trimmed)
+                    || (doc.ocrText?.localizedStandardContains(trimmed) ?? false)
+                    || (doc.tags ?? []).contains { $0.name.localizedStandardContains(trimmed) }
             }
         }
 
@@ -446,7 +439,7 @@ struct LibraryHomeView: View {
         Menu {
             Button {
                 scanSource = .libraryMenu
-                showingImporter = true
+                incomingRouter.requestImport(into: selectedFolder)
             } label: {
                 Label("Import Files", systemImage: "square.and.arrow.down")
             }
@@ -565,7 +558,7 @@ struct LibraryHomeView: View {
             VStack(spacing: DesignSystem.Spacing.s) {
                 Button("Import Files") {
                     scanSource = .libraryEmptyState
-                    showingImporter = true
+                    incomingRouter.requestImport(into: selectedFolder)
                 }
                 .compatGlassButtonStyle(prominent: true)
                 if VNDocumentCameraViewController.isSupported {
@@ -728,18 +721,6 @@ struct LibraryHomeView: View {
         guard let doc = incomingRouter.takeDocumentToOpen(in: modelContext) else { return }
         if !path.isEmpty { path.removeLast(path.count) }
         path.append(doc)
-    }
-
-    private func handleImport(_ result: Result<[URL], any Error>) {
-        switch result {
-        case .success(let urls):
-            // Router validates, converts images, de-duplicates and files the
-            // result into the folder currently being viewed.
-            incomingRouter.handle(urls: urls, folder: selectedFolder, source: .filesPicker)
-        case .failure(let error):
-            AppAnalytics.log(.importFailed, [.source: AnalyticsSource.filesPicker.rawValue, .errorType: AppAnalytics.errorLabel(error)])
-            importError = error.localizedDescription
-        }
     }
 
     private func handleScan(_ result: Result<[UIImage], any Error>) {

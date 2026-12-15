@@ -18,6 +18,7 @@ struct SearchSheet: View {
     @State private var hasSearched = false
     @State private var pdf: PDFDocument?
     @State private var searchTask: Task<Void, Never>?
+    @FocusState private var isQueryFocused: Bool
 
     nonisolated private static let maxResults = 200
 
@@ -65,7 +66,9 @@ struct SearchSheet: View {
             TextField("Find in this document", text: $query)
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
+                .focused($isQueryFocused)
                 .onSubmit(runSearch)
+                .onAppear { isQueryFocused = true }
             if !query.isEmpty {
                 Button {
                     searchTask?.cancel()
@@ -135,7 +138,7 @@ struct SearchSheet: View {
         searchTask?.cancel()
         searchTask = Task {
             let matches = await Task.detached(priority: .userInitiated) { () -> [Match] in
-                let selections = pdf.findString(trimmed, withOptions: .caseInsensitive)
+                let selections = pdf.findString(trimmed, withOptions: [.caseInsensitive, .diacriticInsensitive])
                 let limited = selections.prefix(Self.maxResults)
                 return limited.compactMap { selection -> Match? in
                     if Task.isCancelled { return nil }
@@ -160,11 +163,17 @@ struct SearchSheet: View {
 
     nonisolated private static func makeSnippet(for selection: PDFSelection, in page: PDFPage, query: String) -> AttributedString {
         let fallback = AttributedString(selection.string ?? query)
-        guard
-            let pageText = page.string,
-            let matched = selection.string,
-            let range = pageText.range(of: matched, options: .caseInsensitive)
-        else {
+        guard let pageText = page.string, let matched = selection.string else { return fallback }
+        let nsText = pageText as NSString
+        let selectionRange = selection.range(at: 0, on: page)
+        let range: Range<String.Index>
+        if selectionRange.location != NSNotFound,
+           NSMaxRange(selectionRange) <= nsText.length,
+           let exact = Range(selectionRange, in: pageText) {
+            range = exact
+        } else if let firstMatch = pageText.range(of: matched, options: .caseInsensitive) {
+            range = firstMatch
+        } else {
             return fallback
         }
 

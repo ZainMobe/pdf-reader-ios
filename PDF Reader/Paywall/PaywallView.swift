@@ -27,7 +27,7 @@ struct PaywallView: View {
     private let rewarded = RewardedAdController.shared
 
     private let features: [(systemImage: String, title: String, subtitle: String)] = [
-        ("sparkles", "On-device AI", "Summarize, chat, translate — all private."),
+        ("sparkles", "On-device AI", "Summarize, chat, translate — on-device first."),
         ("pencil.and.outline", "Full editor", "Edit text, images, pages, redact, and fill forms."),
         ("signature", "Unlimited signing", "Sign anywhere with your saved signatures."),
         ("icloud", "Cloud sync", "iCloud, Dropbox, Drive, OneDrive — coming soon."),
@@ -246,6 +246,19 @@ struct PaywallView: View {
         }
     }
 
+    private func billingDescription(for tier: SubscriptionTier) -> String {
+        guard tier == .yearly,
+              let monthly = packageFor(.monthly)?.storeProduct.price,
+              let yearly = packageFor(.yearly)?.storeProduct.price,
+              monthly > 0
+        else { return tier.billingDescription }
+        let fullYear = monthly * 12
+        guard yearly < fullYear else { return "Billed yearly" }
+        let fraction = NSDecimalNumber(decimal: (fullYear - yearly) / fullYear).doubleValue
+        let percent = Int((fraction * 100).rounded(.down))
+        return percent > 0 ? "Save \(percent)% · Billed yearly" : "Billed yearly"
+    }
+
     private func tierCard(_ tier: SubscriptionTier) -> some View {
         let isSelected = selectedTier == tier
         let package = packageFor(tier)
@@ -270,7 +283,7 @@ struct PaywallView: View {
                                 .foregroundStyle(.white)
                         }
                     }
-                    Text(tier.billingDescription).font(.caption).foregroundStyle(.secondary)
+                    Text(billingDescription(for: tier)).font(.caption).foregroundStyle(.secondary)
                     if let trial {
                         Label(trial, systemImage: "gift")
                             .font(.caption2.weight(.semibold))

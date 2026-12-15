@@ -45,31 +45,54 @@ nonisolated enum PDFRedactor {
 
     /// Marks every line of a text selection.
     static func mark(selection: PDFSelection) -> [PDFAnnotation] {
-        var added: [PDFAnnotation] = []
-        for line in selection.selectionsByLine() {
-            guard let page = line.pages.first else { continue }
-            let bounds = line.bounds(for: page)
-            guard bounds.width > 0.5, bounds.height > 0.5 else { continue }
-            added.append(mark(bounds, on: page))
+        let lines = selection.selectionsByLine().compactMap { line -> (PDFPage, CGRect)? in
+            guard let page = line.pages.first, let bounds = usableBounds(of: line, on: page) else { return nil }
+            return (page, bounds)
         }
-        return added
+        guard !lines.isEmpty else { return [] }
+        return lines.map { mark($0.1, on: $0.0) }
+    }
+
+    private static func usableBounds(of selection: PDFSelection, on page: PDFPage) -> CGRect? {
+        let bounds = selection.bounds(for: page)
+        guard !bounds.isNull, !bounds.isInfinite, bounds.width > 0.5, bounds.height > 0.5 else { return nil }
+        return bounds
     }
 
     /// Marks every occurrence of `text` in the document. Returns the marks
     /// and the number of pages touched.
-    static func markOccurrences(of text: String, in document: PDFDocument, caseSensitive: Bool = false) -> (marks: [PDFAnnotation], pages: Int) {
-        let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-        let matches = document.findString(text, withOptions: options)
+    static func markOccurrences(of text: String, in document: PDFDocument, caseSensitive: Bool = false) -> (marks: [PDFAnnotation], pages: Int, unlocated: Int) {
+        let options: NSString.CompareOptions = caseSensitive ? [.diacriticInsensitive] : [.caseInsensitive, .diacriticInsensitive]
+        var matches = document.findString(text, withOptions: options)
+        for pageIndex in 0..<document.pageCount {
+            guard let page = document.page(at: pageIndex), let pageText = page.string else { continue }
+            let ns = pageText as NSString
+            let found = matches.filter { $0.pages.contains(page) }.compactMap { usableBounds(of: $0, on: page) }
+            var searchRange = NSRange(location: 0, length: ns.length)
+            while searchRange.length > 0 {
+                let hit = ns.range(of: text, options: options, range: searchRange)
+                guard hit.location != NSNotFound else { break }
+                if let selection = page.selection(for: hit),
+                   let bounds = usableBounds(of: selection, on: page),
+                   !found.contains(where: { $0.intersects(bounds) }) {
+                    matches.append(selection)
+                }
+                let next = NSMaxRange(hit)
+                searchRange = NSRange(location: next, length: ns.length - next)
+            }
+        }
         var added: [PDFAnnotation] = []
         var pages = Set<Int>()
+        var unlocated = 0
         for match in matches {
             let marks = mark(selection: match)
+            if marks.isEmpty { unlocated += 1; continue }
             added.append(contentsOf: marks)
             for page in match.pages {
                 pages.insert(document.index(for: page))
             }
         }
-        return (added, pages.count)
+        return (added, pages.count, unlocated)
     }
 
     static func isMark(_ annotation: PDFAnnotation) -> Bool {
@@ -213,10 +236,18 @@ nonisolated enum PDFRedactor {
                 )
                 guard flipped.width > 0, flipped.height > 0 else { continue }
                 let fontSize = max(flipped.height * 0.85, 3)
-                NSAttributedString(string: glyph.text, attributes: [
+                let run = NSAttributedString(string: glyph.text, attributes: [
                     .font: UIFont.systemFont(ofSize: fontSize),
                     .foregroundColor: UIColor.clear,
-                ]).draw(in: flipped)
+                ])
+                let natural = run.size()
+                guard natural.width > 0 else { continue }
+                let cg = ctx.cgContext
+                cg.saveGState()
+                cg.translateBy(x: flipped.minX, y: flipped.minY)
+                cg.scaleBy(x: flipped.width / natural.width, y: 1)
+                run.draw(at: .zero)
+                cg.restoreGState()
             }
         }
 
@@ -247,52 +278,49 @@ nonisolated enum PDFRedactor {
         var bounds: CGRect
     }
 
-    /// Groups consecutive characters that don't intersect any redaction
-    /// rect into short runs (same line, adjacent), so the invisible layer
-    /// has word-level runs rather than thousands of single characters.
     private static func survivingGlyphs(on page: PDFPage, excluding rects: [CGRect]) -> [Glyph] {
-        guard let text = page.string, !text.isEmpty else { return [] }
-        let count = page.numberOfCharacters
-        guard count > 0 else { return [] }
-        // PDFKit indexes characters in UTF-16 units; walk the NSString so
-        // emoji and combining marks don't shift every following glyph.
-        let ns = text as NSString
-        let unitCount = min(count, ns.length)
-        var result: [Glyph] = []
-        var runText = ""
-        var runBounds = CGRect.null
-
-        func flush() {
-            if !runText.trimmingCharacters(in: .whitespaces).isEmpty, !runBounds.isNull {
-                result.append(Glyph(text: runText, bounds: runBounds))
-            }
-            runText = ""
-            runBounds = .null
+        let lines = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []
+        let hiddenTexts = rects.compactMap { rect -> String? in
+            let text = page.selection(for: rect)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (text?.isEmpty == false) ? text : nil
         }
-
-        for i in 0..<unitCount {
-            let unit = ns.character(at: i)
-            guard let scalar = Unicode.Scalar(unit) else { continue } // surrogate half: skip, pair handled by neighbour
-            let ch = Character(scalar)
-            if ch == "\n" || ch == "\r" { flush(); continue }
-            let bounds = page.characterBounds(at: i)
-            guard bounds.width > 0, bounds.height > 0 else { flush(); continue }
-            let center = CGPoint(x: bounds.midX, y: bounds.midY)
-            if rects.contains(where: { $0.contains(center) || $0.intersects(bounds.insetBy(dx: bounds.width * 0.25, dy: bounds.height * 0.25)) }) {
-                flush()
+        func leaks(_ text: String) -> Bool {
+            hiddenTexts.contains { text.localizedCaseInsensitiveContains($0) }
+        }
+        var result: [Glyph] = []
+        for line in lines {
+            guard let text = line.string?.trimmingCharacters(in: .newlines),
+                  !text.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            let bounds = line.bounds(for: page)
+            guard bounds.width > 0, bounds.height > 0 else { continue }
+            let lineRects = rects.filter { $0.intersects(bounds) }.sorted { $0.minX < $1.minX }
+            if lineRects.isEmpty {
+                if !leaks(text) { result.append(Glyph(text: text, bounds: bounds)) }
                 continue
             }
-            // New run when the baseline jumps or there's a horizontal gap
-            // larger than a character.
-            if !runBounds.isNull {
-                let sameLine = abs(bounds.midY - runBounds.midY) < runBounds.height * 0.5
-                let adjacent = abs(bounds.minX - runBounds.maxX) < bounds.width * 1.5
-                if !sameLine || !adjacent { flush() }
+            var remaining = Substring(text)
+            var cursorX = bounds.minX
+            var pieces: [Glyph] = []
+            var located = true
+            for rect in lineRects {
+                guard let hidden = page.selection(for: rect)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !hidden.isEmpty,
+                      let range = remaining.range(of: hidden)
+                else { located = false; break }
+                let before = String(remaining[..<range.lowerBound])
+                if !before.trimmingCharacters(in: .whitespaces).isEmpty, rect.minX > cursorX {
+                    pieces.append(Glyph(text: before, bounds: CGRect(x: cursorX, y: bounds.minY, width: rect.minX - cursorX, height: bounds.height)))
+                }
+                remaining = remaining[range.upperBound...]
+                cursorX = max(cursorX, rect.maxX)
             }
-            runText.append(ch)
-            runBounds = runBounds.isNull ? bounds : runBounds.union(bounds)
+            guard located else { continue }
+            let after = String(remaining)
+            if !after.trimmingCharacters(in: .whitespaces).isEmpty, bounds.maxX > cursorX {
+                pieces.append(Glyph(text: after, bounds: CGRect(x: cursorX, y: bounds.minY, width: bounds.maxX - cursorX, height: bounds.height)))
+            }
+            result += pieces.filter { !leaks($0.text) }
         }
-        flush()
         return result
     }
 }

@@ -67,6 +67,7 @@ enum PDFOperations {
     /// entered earlier, so this only fires for documents we've never unlocked.
     nonisolated static func ensureUnlocked(_ pdf: PDFDocument) throws {
         if pdf.isLocked { throw OpError.sourceEncrypted }
+        if pdf.isOwnerRestricted { throw ProtectedPDFError.ownerRestricted }
     }
 
     nonisolated enum CompressionQuality: String, CaseIterable, Identifiable, Sendable {
@@ -338,7 +339,7 @@ enum PDFOperations {
             guard let pdf = PDFDocument.opened(at: source.url) else {
                 throw OpError.unreadableSource(source.title)
             }
-            if pdf.isLocked { throw OpError.sourceEncrypted }
+            try ensureUnlocked(pdf)
             guard pdf.pageCount > 0 else { throw OpError.unreadableSource(source.title) }
 
             for pageIndex in 0..<pdf.pageCount {
@@ -474,8 +475,14 @@ enum PDFOperations {
     /// 200 DPI would otherwise ask for a bitmap of several hundred megabytes.
     nonisolated private static let maxRasterEdge: CGFloat = 6_000
 
+    nonisolated static func displayedRect(of page: PDFPage) -> CGRect {
+        let box = page.bounds(for: .cropBox)
+        let size = abs(page.rotation) % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+        return CGRect(origin: .zero, size: size)
+    }
+
     nonisolated private static func jpegData(for page: PDFPage, quality: CompressionQuality) -> Data? {
-        let box = page.bounds(for: .mediaBox)
+        let box = displayedRect(of: page)
         guard box.width > 0, box.height > 0 else { return nil }
         var scale = quality.dpi / 72.0
         let longest = max(box.width, box.height) * scale
@@ -495,7 +502,7 @@ enum PDFOperations {
             cg.fill(CGRect(origin: .zero, size: imageSize))
             cg.translateBy(x: 0, y: imageSize.height)
             cg.scaleBy(x: scale, y: -scale)
-            page.draw(with: .mediaBox, to: cg)
+            page.draw(with: .cropBox, to: cg)
         }
         return image.jpegData(compressionQuality: quality.jpegQuality)
     }
@@ -511,7 +518,7 @@ enum PDFOperations {
         progress: @Sendable (Double) -> Void
     ) throws {
         guard let firstPage = pdf.page(at: 0) else { throw OpError.noSourceDocument }
-        var initialMediaBox = firstPage.bounds(for: .mediaBox)
+        var initialMediaBox = displayedRect(of: firstPage)
         guard let cgContext = CGContext(url as CFURL, mediaBox: &initialMediaBox, nil) else {
             throw OpError.writeFailed
         }
@@ -524,7 +531,7 @@ enum PDFOperations {
             }
             autoreleasepool {
                 guard let page = pdf.page(at: index) else { return }
-                var pageMediaBox = page.bounds(for: .mediaBox)
+                var pageMediaBox = displayedRect(of: page)
                 let mediaBoxData = NSData(bytes: &pageMediaBox, length: MemoryLayout<CGRect>.size)
                 let pageInfo: [String: Any] = [
                     kCGPDFContextMediaBox as String: mediaBoxData
@@ -607,7 +614,7 @@ enum PDFOperations {
         let scratch = scratchURL()
         var cancelled = false
         do {
-            try UIGraphicsPDFRenderer(bounds: firstPage.bounds(for: .mediaBox)).writePDF(to: scratch) { ctx in
+            try UIGraphicsPDFRenderer(bounds: displayedRect(of: firstPage)).writePDF(to: scratch) { ctx in
                 for index in 0..<totalPages {
                     if Task.isCancelled {
                         cancelled = true
@@ -615,7 +622,7 @@ enum PDFOperations {
                     }
                     autoreleasepool {
                         guard let page = pdf.page(at: index) else { return }
-                        let pageBounds = page.bounds(for: .mediaBox)
+                        let pageBounds = displayedRect(of: page)
                         ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
 
                         let cgContext = ctx.cgContext
@@ -624,7 +631,7 @@ enum PDFOperations {
                         cgContext.saveGState()
                         cgContext.translateBy(x: 0, y: pageBounds.height)
                         cgContext.scaleBy(x: 1, y: -1)
-                        page.draw(with: .mediaBox, to: cgContext)
+                        page.draw(with: .cropBox, to: cgContext)
                         cgContext.restoreGState()
 
                         switch overlay {
@@ -760,8 +767,38 @@ enum PDFOperations {
             }
             part.insert(copy, at: part.pageCount)
         }
+        if let attributes = pdf.documentAttributes { part.documentAttributes = attributes }
+        if let sourceRoot = pdf.outlineRoot {
+            let root = PDFOutline()
+            appendOutline(children: sourceRoot, from: pdf, pages: pages, into: part, parent: root)
+            if root.numberOfChildren > 0 { part.outlineRoot = root }
+        }
         try write(part, to: target.url, expectedPages: pages.count)
         return describe(target, pageCount: pages.count)
+    }
+
+    nonisolated private static func appendOutline(
+        children source: PDFOutline,
+        from pdf: PDFDocument,
+        pages: ClosedRange<Int>,
+        into part: PDFDocument,
+        parent: PDFOutline
+    ) {
+        for i in 0..<source.numberOfChildren {
+            guard let entry = source.child(at: i) else { continue }
+            let destination = entry.destination ?? (entry.action as? PDFActionGoTo)?.destination
+            let sourceIndex = destination?.page.map { pdf.index(for: $0) } ?? -1
+            if pages.contains(sourceIndex), let destination,
+               let mapped = part.page(at: sourceIndex - pages.lowerBound) {
+                let copy = PDFOutline()
+                copy.label = entry.label
+                copy.destination = PDFDestination(page: mapped, at: destination.point)
+                parent.insertChild(copy, at: parent.numberOfChildren)
+                appendOutline(children: entry, from: pdf, pages: pages, into: part, parent: copy)
+            } else {
+                appendOutline(children: entry, from: pdf, pages: pages, into: part, parent: parent)
+            }
+        }
     }
 
     // MARK: - Remove password
@@ -797,6 +834,7 @@ enum PDFOperations {
         guard let pdf = PDFDocument(url: source) else { throw OpError.noSourceDocument }
         guard pdf.isLocked else { throw OpError.notEncrypted }
         guard pdf.unlock(withPassword: password) else { throw OpError.incorrectPassword }
+        if pdf.isOwnerRestricted { throw ProtectedPDFError.needsOwnerPassword }
 
         let total = pdf.pageCount
         guard total > 0 else { throw OpError.noSourceDocument }

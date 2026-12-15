@@ -151,4 +151,50 @@ extension PDFDocument {
         }
         return pdf
     }
+
+    nonisolated var isOwnerRestricted: Bool {
+        guard isEncrypted, permissionsStatus != .owner else { return false }
+        return !(allowsCommenting && allowsDocumentChanges && allowsDocumentAssembly
+            && allowsFormFieldEntry && allowsPrinting && allowsCopying && allowsContentAccessibility)
+    }
+
+    nonisolated var isEditingRestricted: Bool {
+        guard isEncrypted, permissionsStatus != .owner else { return false }
+        return !(allowsCommenting && allowsDocumentChanges && allowsDocumentAssembly && allowsFormFieldEntry)
+    }
+
+    nonisolated func preservingWriteOptions(password: String?) -> [PDFDocumentWriteOption: Any] {
+        guard isEncrypted else { return [:] }
+        var options: [PDFDocumentWriteOption: Any] = [.userPasswordOption: password ?? ""]
+        if permissionsStatus == .owner, let password {
+            options[.ownerPasswordOption] = password
+            return options
+        }
+        var flags: [PDFAccessPermissions] = []
+        if allowsPrinting { flags.append(.allowsLowQualityPrinting) }
+        if allowsPrinting { flags.append(.allowsHighQualityPrinting) }
+        if allowsCopying { flags.append(.allowsContentCopying) }
+        if allowsContentAccessibility { flags.append(.allowsContentAccessibility) }
+        if allowsCommenting { flags.append(.allowsCommenting) }
+        if allowsDocumentChanges { flags.append(.allowsDocumentChanges) }
+        if allowsDocumentAssembly { flags.append(.allowsDocumentAssembly) }
+        if allowsFormFieldEntry { flags.append(.allowsFormFieldEntry) }
+        options[.ownerPasswordOption] = UUID().uuidString
+        options[.accessPermissionsOption] = NSNumber(value: flags.reduce(UInt(0)) { $0 | $1.rawValue })
+        return options
+    }
+}
+
+nonisolated enum ProtectedPDFError: Error, LocalizedError {
+    case ownerRestricted
+    case needsOwnerPassword
+
+    var errorDescription: String? {
+        switch self {
+        case .ownerRestricted:
+            "This PDF's owner restricts changes, so it can't be modified here. The original file was left unchanged."
+        case .needsOwnerPassword:
+            "This PDF limits printing, copying or editing. Enter its owner password, not the open password, to remove the protection."
+        }
+    }
 }

@@ -291,7 +291,7 @@ nonisolated enum PDFExport {
         dpi: CGFloat,
         jpegQuality: CGFloat = 0.9
     ) -> Data? {
-        let bounds = page.bounds(for: .cropBox)
+        let bounds = PDFOperations.displayedRect(of: page)
         var scale = dpi / 72
         let longest = max(bounds.width, bounds.height) * scale
         if longest > 8000 { scale *= 8000 / longest }

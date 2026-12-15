@@ -43,6 +43,13 @@ final class IncomingFileRouter {
     var pageToOpen: Int?
     /// Bumps whenever something asks to show the Library tab.
     var libraryRequestToken: Int = 0
+    var importRequestToken: Int = 0
+    var importFolder: Folder?
+
+    func requestImport(into folder: Folder?) {
+        importFolder = folder
+        importRequestToken &+= 1
+    }
     /// Number of files currently being staged/imported (for a progress pill).
     var inFlightCount: Int = 0
 

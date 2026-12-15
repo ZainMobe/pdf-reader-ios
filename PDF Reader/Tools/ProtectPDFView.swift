@@ -206,9 +206,13 @@ struct ProtectPDFView: View {
         if allowEditing { flags += [.allowsDocumentChanges, .allowsCommenting, .allowsFormFieldEntry, .allowsDocumentAssembly] }
         let permissions = flags.reduce(UInt(0)) { $0 | $1.rawValue }
 
+        let isRestricted = !(allowPrinting && allowCopying && allowEditing)
+        let effectiveOwnerPassword = useSeparateOwnerPassword
+            ? ownerPassword
+            : (isRestricted ? UUID().uuidString : password)
         let request = PDFOperations.ProtectRequest(
             userPassword: password,
-            ownerPassword: useSeparateOwnerPassword ? ownerPassword : password,
+            ownerPassword: effectiveOwnerPassword,
             permissions: permissions,
             replaceOriginal: replaceOriginal,
             rememberPassword: rememberOnThisDevice

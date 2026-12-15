@@ -50,7 +50,7 @@ struct RootView: View {
                     },
                     onImport: {
                         Haptics.impact(.light)
-                        showingImporter = true
+                        incomingRouter.requestImport(into: nil)
                     },
                     onNewBlank: {
                         Haptics.impact(.light)
@@ -91,6 +91,9 @@ struct RootView: View {
             allowsMultipleSelection: true,
             onCompletion: handleImport
         )
+        .onChange(of: incomingRouter.importRequestToken) { _, _ in
+            showingImporter = true
+        }
         // Switch to the Library when an incoming file asks to be shown.
         .onChange(of: incomingRouter.libraryRequestToken) { _, _ in
             selection = .library
@@ -196,7 +199,7 @@ struct RootView: View {
             showingScanner = true
         case .importFiles:
             selection = .add
-            showingImporter = true
+            incomingRouter.requestImport(into: nil)
         case .newBlank:
             selection = .add
             showingNewBlank = true
@@ -221,8 +224,11 @@ struct RootView: View {
         case .success(let urls):
             // The router validates, converts images, de-duplicates and
             // shows the "Added" banner with an Open action.
-            incomingRouter.handle(urls: urls, source: .filesPicker)
+            let folder = incomingRouter.importFolder
+            incomingRouter.importFolder = nil
+            incomingRouter.handle(urls: urls, folder: folder, source: .filesPicker)
         case .failure(let error):
+            incomingRouter.importFolder = nil
             AppAnalytics.log(.importFailed, [.source: AnalyticsSource.filesPicker.rawValue, .errorType: AppAnalytics.errorLabel(error)])
             importError = error.localizedDescription
         }

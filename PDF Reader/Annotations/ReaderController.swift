@@ -516,12 +516,12 @@ final class ReaderController {
 
     /// Marks every occurrence of `text`. Returns (marks, pages).
     @discardableResult
-    func redactOccurrences(of text: String) -> (marks: Int, pages: Int) {
-        guard let pdfView, let document = pdfView.document else { return (0, 0) }
+    func redactOccurrences(of text: String) -> (marks: Int, pages: Int, unlocated: Int) {
+        guard let pdfView, let document = pdfView.document else { return (0, 0, 0) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return (0, 0) }
+        guard trimmed.count >= 2 else { return (0, 0, 0) }
         let result = PDFRedactor.markOccurrences(of: trimmed, in: document)
-        guard !result.marks.isEmpty else { return (0, 0) }
+        guard !result.marks.isEmpty else { return (0, 0, result.unlocated) }
         Haptics.impact(.light)
         recordEdit(result.marks)
         refreshPendingRedactionCount()
@@ -530,7 +530,7 @@ final class ReaderController {
         pdfView.document = document
         if let current { pdfView.go(to: current) }
         scheduleSave()
-        return (result.marks.count, result.pages)
+        return (result.marks.count, result.pages, result.unlocated)
     }
 
     func clearRedactionMarks() {
@@ -562,12 +562,9 @@ final class ReaderController {
             if pdf.isLocked {
                 guard let password, pdf.unlock(withPassword: password) else { throw PDFRedactor.RedactionError.locked }
             }
+            if pdf.isEditingRestricted { throw ProtectedPDFError.ownerRestricted }
             let result = try PDFRedactor.apply(to: pdf)
-            var options: [PDFDocumentWriteOption: Any] = [:]
-            if let password {
-                options[.userPasswordOption] = password
-                options[.ownerPasswordOption] = password
-            }
+            let options = pdf.preservingWriteOptions(password: password)
             guard let data = options.isEmpty ? pdf.dataRepresentation() : pdf.dataRepresentation(options: options) else {
                 throw PDFRedactor.RedactionError.renderFailed(0)
             }
@@ -700,15 +697,17 @@ final class ReaderController {
             let url = documentURL
         else { return }
 
+        if document.isEditingRestricted {
+            isDirty = false
+            saveError = ProtectedPDFError.ownerRestricted.localizedDescription
+            return
+        }
+
         // PDFKit writes an unencrypted file by default, so saving an annotation
         // onto a protected PDF would silently strip its password. Re-apply the
         // password we hold for it; removing protection stays an explicit choice
         // in Tools -> Remove Password.
-        var writeOptions: [PDFDocumentWriteOption: Any] = [:]
-        if let password = DocumentPasswordStore.password(for: url) {
-            writeOptions[.userPasswordOption] = password
-            writeOptions[.ownerPasswordOption] = password
-        }
+        let writeOptions = document.preservingWriteOptions(password: DocumentPasswordStore.password(for: url))
 
         let coordinator = NSFileCoordinator(filePresenter: presenter)
         var coordinationError: NSError?

@@ -67,6 +67,7 @@ final class PageEditor {
 
     func save() throws {
         guard document.pageCount > 0 else { throw EditError.noPages }
+        if document.isEditingRestricted { throw ProtectedPDFError.ownerRestricted }
 
         // Coordinate the write so any open Reader windows on this URL
         // pick up the change (via their NSFilePresenter) without racing
@@ -75,11 +76,7 @@ final class PageEditor {
         // Write to a temp file first and swap it in: `PDFDocument.write(to:)`
         // streams straight onto the target, so a failure mid-write (disk
         // full, suspension) would leave the only copy truncated.
-        var writeOptions: [PDFDocumentWriteOption: Any] = [:]
-        if let password = DocumentPasswordStore.password(for: originalURL) {
-            writeOptions[.userPasswordOption] = password
-            writeOptions[.ownerPasswordOption] = password
-        }
+        let writeOptions = document.preservingWriteOptions(password: DocumentPasswordStore.password(for: originalURL))
         let coordinator = NSFileCoordinator()
         var success = false
         var coordinationError: NSError?

@@ -43,7 +43,7 @@ struct OnboardingHeroPage: View {
                 )
                 .multilineTextAlignment(.center)
 
-                Text("Read, sign, and chat with your PDFs — privately, on-device.")
+                Text("Read, sign, and chat with your PDFs — on‑device first.")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -102,7 +102,7 @@ struct OnboardingAIPage: View {
                 Text("AI that reads with you")
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("Summarize, chat, translate, and extract — all running on your device.")
+                Text("Summarize, chat, translate, and extract — on-device when your iPhone supports it.")
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -378,7 +378,7 @@ struct OnboardingPrivacyPage: View {
                 Text("Private by design")
                     .font(.system(size: 30, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("AI runs entirely on your iPhone. No servers. No tracking. No analytics.")
+                Text("AI runs on your iPhone when it can. Cloud AI is used only if you allow it, and your documents are never used for ads.")
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -512,11 +512,12 @@ struct AnimatedWords: View {
     private var words: [String] { text.split(separator: " ").map(String.init) }
 
     var body: some View {
-        HStack(spacing: 8) {
+        WordWrapLayout(spacing: 8, lineSpacing: 2) {
             ForEach(words.indices, id: \.self) { i in
                 Text(words[i])
                     .font(font)
                     .foregroundStyle(color)
+                    .fixedSize()
                     .opacity(shown > i ? 1 : 0)
                     .offset(y: shown > i ? 0 : 14)
             }
@@ -532,5 +533,57 @@ struct AnimatedWords: View {
                 shown = i + 1
             }
         }
+    }
+}
+
+struct WordWrapLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let lines = arrange(subviews: subviews, maxWidth: proposal.width ?? .infinity)
+        let width = lines.map(\.width).max() ?? 0
+        let height = lines.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(lines.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for line in arrange(subviews: subviews, maxWidth: bounds.width) {
+            var x = bounds.minX + (bounds.width - line.width) / 2
+            for index in line.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (line.height - size.height) / 2),
+                    proposal: ProposedViewSize(size)
+                )
+                x += size.width + spacing
+            }
+            y += line.height + lineSpacing
+        }
+    }
+
+    private struct Line {
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func arrange(subviews: Subviews, maxWidth: CGFloat) -> [Line] {
+        var lines: [Line] = []
+        var current = Line()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            if !current.indices.isEmpty, needed > maxWidth {
+                lines.append(current)
+                current = Line()
+            }
+            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+            current.height = max(current.height, size.height)
+            current.indices.append(index)
+        }
+        if !current.indices.isEmpty { lines.append(current) }
+        return lines
     }
 }

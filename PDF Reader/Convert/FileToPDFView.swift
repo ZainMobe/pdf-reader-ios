@@ -235,10 +235,11 @@ struct FileToPDFView: View {
             return
         }
         if let old = pickedFile { try? FileManager.default.removeItem(at: old.deletingLastPathComponent()) }
+        let previousAutoTitle = titleWithoutExtension
         pickedFile = destination
         pickedFileName = source.lastPathComponent
         pickedFileSize = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
-        if title.isEmpty { title = (source.lastPathComponent as NSString).deletingPathExtension }
+        if title.isEmpty || title == previousAutoTitle { title = titleWithoutExtension }
     }
 
     private func convert() {
