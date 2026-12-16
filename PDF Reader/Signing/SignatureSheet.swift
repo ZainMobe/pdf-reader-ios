@@ -143,14 +143,45 @@ struct SignatureSheet: View {
 
     // MARK: - Creation
 
+    @ViewBuilder
     private var creationSurface: some View {
-        VStack(spacing: DesignSystem.Spacing.m) {
-            Picker("Mode", selection: $creationMode) {
-                ForEach(CreationMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+        if creationMode == .draw {
+            TabletopSplit {
+                VStack(spacing: DesignSystem.Spacing.l) {
+                    modePicker
+                    Spacer(minLength: 0)
+                    Label("Lay the phone down and sign on the lower half.", systemImage: "signature")
+                        .font(.title3.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                    drawingButtons
                 }
+                .padding(DesignSystem.Spacing.l)
+            } bottom: {
+                drawingCanvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, DesignSystem.Spacing.l)
+                    .padding(.bottom, DesignSystem.Spacing.l)
+            } flat: {
+                standardCreationSurface
             }
-            .pickerStyle(.segmented)
+        } else {
+            standardCreationSurface
+        }
+    }
+
+    private var modePicker: some View {
+        Picker("Mode", selection: $creationMode) {
+            ForEach(CreationMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var standardCreationSurface: some View {
+        VStack(spacing: DesignSystem.Spacing.m) {
+            modePicker
 
             switch creationMode {
             case .draw: drawingSurface
@@ -163,6 +194,13 @@ struct SignatureSheet: View {
 
     private var drawingSurface: some View {
         VStack(spacing: DesignSystem.Spacing.m) {
+            drawingCanvas
+                .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 320)
+            drawingButtons
+        }
+    }
+
+    private var drawingCanvas: some View {
             ZStack {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
                     .fill(.background.secondary)
@@ -177,8 +215,9 @@ struct SignatureSheet: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 320)
+    }
 
+    private var drawingButtons: some View {
             HStack(spacing: DesignSystem.Spacing.m) {
                 Button("Clear") {
                     canvasView.drawing = PKDrawing()
@@ -192,7 +231,6 @@ struct SignatureSheet: View {
                 }
                 Spacer()
             }
-        }
     }
 
     private var typingSurface: some View {

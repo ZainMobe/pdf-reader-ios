@@ -13,34 +13,80 @@ struct ReaderSidebarView: View {
     /// Annotation: page index plus the annotation's bounds in page space.
     let onNavigateAnnotation: (_ pageIndex: Int, _ bounds: CGRect) -> Void
 
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var section: SidebarSection = .pages
 
+    private var isPinned: Bool { onClose != nil }
+
+    private func finish() {
+        if !isPinned { dismiss() }
+    }
+
     var body: some View {
-        NavigationStack {
+        if let onClose {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Browse")
+                        .font(.headline)
+                    Spacer()
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                    }
+                    .accessibilityLabel("Hide Sidebar")
+                }
+                .padding(.horizontal, DesignSystem.Spacing.m)
+                .padding(.top, DesignSystem.Spacing.s)
+                sections
+            }
+            .background(Color(uiColor: .secondarySystemBackground))
+        } else {
+            NavigationStack {
+                sections
+                    .navigationTitle("Browse")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { dismiss() }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var sections: some View {
             VStack(spacing: 0) {
                 Picker("Section", selection: $section) {
                     ForEach(SidebarSection.allCases) { section in
-                        Text(section.title).tag(section)
+                        if isPinned {
+                            Image(systemName: section.systemImage)
+                                .accessibilityLabel(Text(LocalizedStringKey(section.title)))
+                                .tag(section)
+                        } else {
+                            Text(LocalizedStringKey(section.title)).tag(section)
+                        }
                     }
                 }
                 .pickerStyle(.segmented)
+                .controlSize(isPinned ? .small : .regular)
                 .padding(DesignSystem.Spacing.m)
 
                 Divider()
 
                 switch section {
                 case .pages:
-                    ThumbnailList(documentURL: document.fileURL) { pageIndex in
+                    ThumbnailList(documentURL: document.fileURL, highlightedPage: isPinned ? currentPageIndex : nil) { pageIndex in
                         AppAnalytics.readerAction(.thumbnails)
                         onNavigatePage(pageIndex)
-                        dismiss()
+                        finish()
                     }
                 case .outline:
                     OutlineList(documentURL: document.fileURL) { pageIndex, point in
                         AppAnalytics.readerAction(.outline)
                         onNavigateDestination(pageIndex, point)
-                        dismiss()
+                        finish()
                     }
                 case .bookmarks:
                     BookmarkList(
@@ -49,28 +95,20 @@ struct ReaderSidebarView: View {
                     ) { pageIndex in
                         AppAnalytics.readerAction(.bookmarks)
                         onNavigatePage(pageIndex)
-                        dismiss()
+                        finish()
                     }
                 case .annotations:
                     AnnotationsList(documentURL: document.fileURL) { pageIndex, bounds in
                         AppAnalytics.readerAction(.annotationsList)
                         onNavigateAnnotation(pageIndex, bounds)
-                        dismiss()
+                        finish()
                     }
                 }
             }
-            .navigationTitle("Browse")
-            .navigationBarTitleDisplayMode(.inline)
             .trackScreen(.readerSidebar)
             .onChange(of: section) { _, newSection in
                 AppAnalytics.log(.readerAction, [.action: "sidebar_tab", .option: newSection.rawValue])
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
     }
 }
 
@@ -85,18 +123,29 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .annotations: "Notes"
         }
     }
+
+    var systemImage: String {
+        switch self {
+        case .pages: "square.grid.2x2"
+        case .outline: "list.bullet.indent"
+        case .bookmarks: "bookmark"
+        case .annotations: "note.text"
+        }
+    }
 }
 
 // MARK: - Thumbnails
 
 private struct ThumbnailList: View {
     let documentURL: URL
+    var highlightedPage: Int? = nil
     let onTap: (Int) -> Void
     @State private var pages: [PDFPage] = []
 
     private let columns = [GridItem(.adaptive(minimum: 120), spacing: DesignSystem.Spacing.m)]
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVGrid(columns: columns, spacing: DesignSystem.Spacing.m) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { index, page in
@@ -107,15 +156,28 @@ private struct ThumbnailList: View {
                             PageThumbnail(page: page, size: CGSize(width: 120, height: 160))
                                 .frame(width: 120, height: 160)
                                 .background(RoundedRectangle(cornerRadius: DesignSystem.Radius.small).fill(.tertiary))
+                                .overlay {
+                                    if highlightedPage == index {
+                                        RoundedRectangle(cornerRadius: DesignSystem.Radius.small)
+                                            .strokeBorder(Color.brand, lineWidth: 3)
+                                    }
+                                }
                             Text("Page \(index + 1)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(highlightedPage == index ? .semibold : .regular))
+                                .foregroundStyle(highlightedPage == index ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         }
                     }
                     .buttonStyle(.plain)
+                    .id(index)
+                    .accessibilityAddTraits(highlightedPage == index ? .isSelected : [])
                 }
             }
             .padding(DesignSystem.Spacing.l)
+        }
+        .onChange(of: highlightedPage) { _, page in
+            guard let page else { return }
+            withAnimation(DesignSystem.Motion.snappy) { proxy.scrollTo(page, anchor: .center) }
+        }
         }
         .task {
             let url = documentURL

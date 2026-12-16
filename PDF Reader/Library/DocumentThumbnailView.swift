@@ -15,6 +15,7 @@ struct DocumentThumbnailView: View {
     /// and survives iCloud-placeholder files that haven't been downloaded.
     var thumbnailData: Data?
     var placeholderIconSize: CGFloat = 32
+    var fillsFrame: Bool = false
 
     @State private var image: UIImage?
     private let cache = ThumbnailCache.shared
@@ -23,11 +24,21 @@ struct DocumentThumbnailView: View {
         let version = cache.version(for: documentID)
         Group {
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .background(.tertiary)
-                    .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
+                if fillsFrame {
+                    Color(uiColor: .secondarySystemBackground)
+                        .overlay(alignment: .top) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .background(.tertiary)
+                        .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.small))
+                }
             } else {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.small)
                     .fill(.tertiary)

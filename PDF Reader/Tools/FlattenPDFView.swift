@@ -52,6 +52,7 @@ struct FlattenPDFView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isWorking)
             .alert("Couldn't flatten", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: {

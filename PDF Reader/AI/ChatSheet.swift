@@ -8,7 +8,12 @@ struct ChatSheet: View {
     @State private var checkedContent = false
     @State private var inputText = ""
     @State private var showingClearConfirm = false
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.aiPanelClose) private var panelClose
+
+    private func dismiss() {
+        if let panelClose { panelClose() } else { systemDismiss() }
+    }
     @FocusState private var inputFocused: Bool
 
     private static let suggestedPrompts: [SuggestedPrompt] = [
@@ -39,17 +44,23 @@ struct ChatSheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        AISheetScaffold(title: Text("Chat with PDF"), onDone: { dismiss() }) {
             ZStack {
                 backgroundGradient
-                VStack(spacing: 0) {
+                TabletopSplit {
                     transcript
-                    composer
+                } bottom: {
+                    VStack(spacing: 0) {
+                        composer
+                        Spacer(minLength: 0)
+                    }
+                } flat: {
+                    VStack(spacing: 0) {
+                        transcript
+                        composer
+                    }
                 }
             }
-            .navigationTitle("Chat with PDF")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent }
             .confirmationDialog(
                 "Start a new conversation?",
                 isPresented: $showingClearConfirm,
@@ -89,52 +100,35 @@ struct ChatSheet: View {
                     Text(message)
                 }
             }
+        } actions: {
+            newConversationButton
         }
         .trackScreen(.aiChat)
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            privacyBadge
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            if let chat, !chat.messages.isEmpty {
-                Button {
-                    Haptics.selection()
-                    showingClearConfirm = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("New Conversation")
+    @ViewBuilder
+    private var newConversationButton: some View {
+        if let chat, !chat.messages.isEmpty {
+            Button {
+                Haptics.selection()
+                showingClearConfirm = true
+            } label: {
+                Image(systemName: "square.and.pencil")
             }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button("Done") { dismiss() }
+            .accessibilityLabel("New Conversation")
+            .transition(DesignSystem.Motion.transition(.scale(scale: 0.6).combined(with: .opacity)))
         }
     }
 
     private var backgroundGradient: some View {
         LinearGradient(
-            colors: [Color.accentColor.opacity(0.16), .clear],
+            colors: [Color.brand.opacity(0.16), .clear],
             startPoint: .top,
             endPoint: .center
         )
         .ignoresSafeArea()
     }
 
-    private var privacyBadge: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "sparkles")
-                .imageScale(.small)
-            Text(AIEngine.availability().backend?.displayName ?? "On-device")
-                .lineLimit(1)
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        // Keeps the label on one line when the bar is short of room.
-        .fixedSize(horizontal: true, vertical: false)
-    }
 
     private var errorBinding: Binding<Bool> {
         Binding(
@@ -146,22 +140,34 @@ struct ChatSheet: View {
         )
     }
 
-    @ViewBuilder
+    private var transcriptPhase: Int {
+        if !checkedContent { return 0 }
+        guard let chat else { return 1 }
+        return chat.messages.isEmpty ? 2 : 3
+    }
+
     private var transcript: some View {
-        if !checkedContent {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if chat == nil {
-            ContentUnavailableView(
-                "No Text to Chat With",
-                systemImage: "text.magnifyingglass",
-                description: Text("This PDF doesn't contain extractable text. Try re-scanning the document so OCR can capture it.")
-            )
-        } else if let chat, !chat.messages.isEmpty {
-            messageScroll(chat: chat)
-        } else {
-            emptyState
+        ZStack {
+            if !checkedContent {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            } else if chat == nil {
+                ContentUnavailableView(
+                    "No Text to Chat With",
+                    systemImage: "text.magnifyingglass",
+                    description: Text("This PDF doesn't contain extractable text. Try re-scanning the document so OCR can capture it.")
+                )
+                .transition(DesignSystem.Motion.stateTransition)
+            } else if let chat, !chat.messages.isEmpty {
+                messageScroll(chat: chat)
+                    .transition(.opacity)
+            } else {
+                emptyState
+                    .transition(DesignSystem.Motion.stateTransition)
+            }
         }
+        .motion(DesignSystem.Motion.content, value: transcriptPhase)
     }
 
     private func messageScroll(chat: DocumentChat) -> some View {
@@ -184,7 +190,7 @@ struct ChatSheet: View {
                 }
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.bottom, DesignSystem.Spacing.m)
-                .animation(DesignSystem.Motion.snappy, value: chat.messages.count)
+                .motion(DesignSystem.Motion.snappy, value: chat.messages.count)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.messages.last?.text) { _, _ in
@@ -198,7 +204,7 @@ struct ChatSheet: View {
 
     private func scrollToBottom(proxy: ScrollViewProxy, last: DocumentChat.Message?) {
         guard let last else { return }
-        withAnimation(DesignSystem.Motion.snappy) {
+        withMotion(DesignSystem.Motion.snappy) {
             proxy.scrollTo(last.id, anchor: .bottom)
         }
     }
@@ -240,7 +246,7 @@ struct ChatSheet: View {
                 Circle()
                     .fill(
                         RadialGradient(
-                            colors: [Color.accentColor.opacity(0.35), Color.accentColor.opacity(0.05)],
+                            colors: [Color.brand.opacity(0.35), Color.brand.opacity(0.05)],
                             center: .center,
                             startRadius: 4,
                             endRadius: 60
@@ -286,7 +292,7 @@ struct ChatSheet: View {
                     } label: {
                         SuggestedPromptCard(prompt: prompt)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
         }
@@ -337,7 +343,7 @@ struct ChatSheet: View {
                             isStreaming
                                 ? AnyShapeStyle(Color.red.gradient)
                                 : (canSend
-                                    ? AnyShapeStyle(Color.accentColor.gradient)
+                                    ? AnyShapeStyle(Color.brandFill.gradient)
                                     : AnyShapeStyle(Color.secondary.opacity(0.35)))
                         )
                 }
@@ -346,8 +352,8 @@ struct ChatSheet: View {
         }
         .disabled(!isStreaming && !canSend)
         .buttonStyle(.plain)
-        .animation(DesignSystem.Motion.snappy, value: isStreaming)
-        .animation(DesignSystem.Motion.snappy, value: canSend)
+        .motion(DesignSystem.Motion.bouncy, value: isStreaming)
+        .motion(DesignSystem.Motion.bouncy, value: canSend)
         .sensoryFeedback(.success, trigger: chat?.messages.count ?? 0)
     }
 
@@ -377,7 +383,9 @@ struct ChatSheet: View {
             let text = await Task.detached(priority: .userInitiated) {
                 DocumentChat.extractText(at: url, fallback: fallback)
             }.value
-            chat = DocumentChat(document: document, documentText: text)
+            withMotion(DesignSystem.Motion.content) {
+                chat = DocumentChat(document: document, documentText: text)
+            }
         }
     }
 }
@@ -438,6 +446,8 @@ private struct ChatBubble: View {
                 Spacer(minLength: 32)
             }
         }
+        .motion(DesignSystem.Motion.content, value: message.isStreaming)
+        .motion(DesignSystem.Motion.content, value: message.text.isEmpty)
     }
 
     private var assistantAvatar: some View {
@@ -457,7 +467,7 @@ private struct ChatBubble: View {
             .textSelection(.enabled)
             .padding(.horizontal, DesignSystem.Spacing.m)
             .padding(.vertical, DesignSystem.Spacing.s + 2)
-            .compatGlass(.rect(DesignSystem.Radius.medium), tint: .accentColor)
+            .compatGlass(.rect(DesignSystem.Radius.medium), tint: .brandFill)
     }
 
     private var assistantContent: some View {
@@ -466,6 +476,7 @@ private struct ChatBubble: View {
             if !message.isStreaming && !message.text.isEmpty {
                 copyButton
                     .padding(.leading, DesignSystem.Spacing.xs)
+                    .transition(DesignSystem.Motion.transition(.opacity.combined(with: .offset(y: -4))))
             }
         }
     }
@@ -477,17 +488,20 @@ private struct ChatBubble: View {
                 .padding(.horizontal, DesignSystem.Spacing.m)
                 .padding(.vertical, DesignSystem.Spacing.s + 2)
                 .compatGlass(.rect(DesignSystem.Radius.medium))
+                .transition(.opacity)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(renderedMarkdown)
                     .textSelection(.enabled)
                 if message.isStreaming {
                     BlinkingCursor()
+                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, DesignSystem.Spacing.m)
             .padding(.vertical, DesignSystem.Spacing.s + 2)
             .compatGlass(.rect(DesignSystem.Radius.medium))
+            .transition(.opacity)
         }
     }
 
@@ -496,9 +510,9 @@ private struct ChatBubble: View {
             UIPasteboard.general.string = message.text
             AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.chat.rawValue, .action: "copy"])
             Haptics.selection()
-            withAnimation(DesignSystem.Motion.snappy) { didCopy = true }
+            withMotion(DesignSystem.Motion.snappy) { didCopy = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                withAnimation(DesignSystem.Motion.snappy) { didCopy = false }
+                withMotion(DesignSystem.Motion.snappy) { didCopy = false }
             }
         } label: {
             Label(didCopy ? "Copied" : "Copy", systemImage: didCopy ? "checkmark" : "doc.on.doc")
@@ -526,6 +540,7 @@ private struct ChatBubble: View {
 
 private struct TypingIndicator: View {
     @State private var animating = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 5) {
@@ -536,7 +551,7 @@ private struct TypingIndicator: View {
                     .opacity(animating ? 1 : 0.3)
                     .scaleEffect(animating ? 1.0 : 0.7)
                     .animation(
-                        .easeInOut(duration: 0.55)
+                        reduceMotion ? nil : .easeInOut(duration: 0.55)
                             .repeatForever()
                             .delay(Double(index) * 0.18),
                         value: animating
@@ -549,13 +564,14 @@ private struct TypingIndicator: View {
 
 private struct BlinkingCursor: View {
     @State private var visible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         RoundedRectangle(cornerRadius: 1)
             .fill(.tint)
             .frame(width: 2, height: 14)
             .opacity(visible ? 1 : 0)
-            .animation(.easeInOut(duration: 0.6).repeatForever(), value: visible)
-            .onAppear { visible = false }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(), value: visible)
+            .onAppear { if !reduceMotion { visible = false } }
     }
 }

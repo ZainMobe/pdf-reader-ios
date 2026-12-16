@@ -21,6 +21,10 @@ struct PDFKitView: UIViewRepresentable {
     /// re-runs `updateUIView` when area-redaction mode toggles.
     var isRedactingArea: Bool = false
     var theme: ReaderTheme = .light
+    /// One page or one two-page spread at a time, turned by a horizontal swipe.
+    var isPagedReading: Bool = false
+    /// Single tap on the page (not on an annotation or link) during paged reading.
+    var onPageTap: (() -> Void)? = nil
     /// Called on Apple Pencil double-tap or squeeze (Pencil Pro).
     var onPencilAction: (() -> Void)? = nil
     /// Called when the user taps a sticky note or a text box they added.
@@ -45,6 +49,10 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.controller = controller
         context.coordinator.onAnnotationTapped = onAnnotationTapped
         context.coordinator.install(on: view)
+        context.coordinator.pageTurner.isEnabled = isPagedReading
+        context.coordinator.pageTurner.onTap = onPageTap
+        view.onSizeChange = { [weak coordinator = context.coordinator] in coordinator?.curl.sizeChanged() }
+        configureCurl(context.coordinator)
         controller?.attach(pdfView: view, documentURL: url, documentID: documentID)
         return view
     }
@@ -53,6 +61,8 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.onPencilAction = onPencilAction
         context.coordinator.onAnnotationTapped = onAnnotationTapped
         context.coordinator.controller = controller
+        context.coordinator.pageTurner.isEnabled = isPagedReading
+        context.coordinator.pageTurner.onTap = onPageTap
         // Compare against the URL we loaded, not `document.documentURL`:
         // PDFKit hands that back in its own form (resolved symlinks), and a
         // mismatch there reloaded the document on every SwiftUI update.
@@ -69,17 +79,36 @@ struct PDFKitView: UIViewRepresentable {
         }
         let modeChanged = view.displayMode != displayMode
         let directionChanged = view.displayDirection != displayDirection
-        if modeChanged {
-            view.displayMode = displayMode
-        }
-        if directionChanged {
-            view.displayDirection = displayDirection
-        }
-        if modeChanged || directionChanged {
-            applyPageViewController(to: view)
+        let pagingChanged = context.coordinator.appliedPagedReading != isPagedReading
+        context.coordinator.appliedPagedReading = isPagedReading
+        if modeChanged || directionChanged || pagingChanged {
+            let page = view.currentPage
+            let changes = {
+                if modeChanged {
+                    view.displayMode = displayMode
+                }
+                if directionChanged {
+                    view.displayDirection = displayDirection
+                }
+                applyPageViewController(to: view)
+                if let page { view.go(to: page) }
+            }
+            if view.window != nil, !UIAccessibility.isReduceMotionEnabled {
+                UIView.transition(with: view, duration: 0.28, options: [.transitionCrossDissolve, .allowUserInteraction], animations: changes)
+            } else {
+                changes()
+            }
         }
         controller?.attach(pdfView: view, documentURL: url, documentID: documentID)
         syncRedactionOverlay(on: view)
+        configureCurl(context.coordinator)
+    }
+
+    private func configureCurl(_ coordinator: Coordinator) {
+        let curlEnabled = isPagedReading && !UIAccessibility.isReduceMotionEnabled
+            && (displayMode == .singlePage || displayMode == .twoUp)
+        coordinator.curl.configure(enabled: curlEnabled, spread: displayMode == .twoUp, blocked: isRedactingArea)
+        coordinator.pageTurner.isCurlActive = coordinator.curl.isActive
     }
 
     /// Returns nil for a file that can't be read or has no pages yet, so the
@@ -105,6 +134,10 @@ struct PDFKitView: UIViewRepresentable {
         private var touchedAnnotation: PDFAnnotation?
         private var dragged: PDFAnnotation?
         private var dragStartBounds: CGRect = .zero
+
+        let pageTurner = PageTurner()
+        let curl = PageCurlController()
+        var appliedPagedReading = false
 
         init(onPencilAction: (() -> Void)?) { self.onPencilAction = onPencilAction }
 
@@ -144,6 +177,12 @@ struct PDFKitView: UIViewRepresentable {
             drag.delegate = self
             drag.maximumNumberOfTouches = 1
             view.addGestureRecognizer(drag)
+
+            pageTurner.install(on: view) { [weak self] in
+                self?.controller?.isRedactingArea == true
+            }
+            curl.attach(to: view)
+            curl.onTurn = { Haptics.selection() }
         }
 
         private func editableAnnotation(at location: CGPoint, in view: PDFView) -> PDFAnnotation? {
@@ -247,11 +286,10 @@ struct PDFKitView: UIViewRepresentable {
         }
     }
 
-    /// Enables `usePageViewController` only for `.singlePage`. Other display
-    /// modes scroll naturally; turning on the page view controller for them
-    /// breaks two-up layouts.
+    /// Enables `usePageViewController` only for `.singlePage` chosen by the
+    /// user; paged reading on large screens turns pages with `PageTurner`.
     private func applyPageViewController(to view: PDFView) {
-        let shouldUsePVC = (displayMode == .singlePage)
+        let shouldUsePVC = displayMode == .singlePage && !isPagedReading
         view.usePageViewController(shouldUsePVC, withViewOptions: nil)
     }
 }
@@ -265,15 +303,29 @@ struct PDFKitView: UIViewRepresentable {
 /// background with no pages. Re-applying auto-scale once the bounds are real
 /// makes the pages appear regardless of when the document arrived.
 final class ReaderPDFView: PDFView {
+    var onSizeChange: (() -> Void)?
     private var lastLaidOutSize: CGSize = .zero
     private var refitAttempts = 0
+    private var wasFittedAtLastLayout = true
 
     override func layoutSubviews() {
+        let previousSize = lastLaidOutSize
+        let wasFitted = wasFittedAtLastLayout
         super.layoutSubviews()
         let size = bounds.size
         guard size.width > 1, size.height > 1 else { return }
+        defer {
+            let fit = scaleFactorForSizeToFit
+            wasFittedAtLastLayout = autoScales || (fit > 0 && abs(scaleFactor - fit) <= fit * 0.02)
+        }
         let hadNoSize = lastLaidOutSize.width <= 1 || lastLaidOutSize.height <= 1
         lastLaidOutSize = size
+        if size != previousSize { onSizeChange?() }
+        if document != nil, !hadNoSize, wasFitted, !autoScales, abs(size.width - previousSize.width) > 1 {
+            autoScales = true
+            layoutDocumentView()
+            return
+        }
         let scaleIsBroken = !scaleFactor.isFinite || scaleFactor <= 0
         guard document != nil, hadNoSize || (scaleIsBroken && refitAttempts < 3) else { return }
         if scaleIsBroken { refitAttempts += 1 }
@@ -339,5 +391,92 @@ final class RedactionDragOverlay: UIView {
 
     private func rect(from a: CGPoint, to b: CGPoint) -> CGRect {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    }
+}
+
+final class PageTurner: NSObject, UIGestureRecognizerDelegate {
+    var isEnabled = false
+    var isCurlActive = false
+    var onTap: (() -> Void)?
+    private weak var view: PDFView?
+    private var isBlocked: () -> Bool = { false }
+
+    func install(on view: PDFView, isBlocked: @escaping () -> Bool) {
+        self.view = view
+        self.isBlocked = isBlocked
+        view.clipsToBounds = true
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+            swipe.direction = direction
+            swipe.delegate = self
+            view.addGestureRecognizer(swipe)
+        }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, let view else { return }
+        let location = gesture.location(in: view)
+        if let page = view.page(for: location, nearest: false),
+           page.annotation(at: view.convert(location, to: page)) != nil {
+            return
+        }
+        let hadSelection = view.currentSelection != nil
+        let scale = view.scaleFactor
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak view] in
+            guard let self, let view, !hadSelection, abs(view.scaleFactor - scale) < 0.001 else { return }
+            self.onTap?()
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard isEnabled, !isBlocked(), let view else { return false }
+        if gestureRecognizer is UITapGestureRecognizer { return true }
+        if isCurlActive { return false }
+        guard let content = view.documentView else { return true }
+        return content.frame.width <= view.bounds.width + 2
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    @objc private func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        let isRightToLeft = view?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let forward = (gesture.direction == .left) != isRightToLeft
+        turn(forward: forward)
+    }
+
+    func turn(forward: Bool) {
+        guard let view, let document = view.document, let page = view.currentPage else { return }
+        let step = view.displayMode == .twoUp ? 2 : 1
+        let index = document.index(for: page)
+        let base = step == 2 ? (index / 2) * 2 : index
+        let target = forward ? base + step : base - step
+        guard target >= 0, target < document.pageCount, let destination = document.page(at: target) else {
+            Haptics.warning()
+            return
+        }
+        let transition = CATransition()
+        if UIAccessibility.isReduceMotionEnabled {
+            transition.type = .fade
+            transition.duration = 0.2
+        } else {
+            transition.type = .push
+            let leftward = forward != (view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+            transition.subtype = leftward ? .fromRight : .fromLeft
+            transition.duration = 0.32
+        }
+        transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+        view.layer.add(transition, forKey: "pageTurn")
+        view.go(to: destination)
+        Haptics.selection()
     }
 }

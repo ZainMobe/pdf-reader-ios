@@ -22,16 +22,9 @@ struct UpgradeBanner: View {
                 onTap()
             } label: {
                 HStack(spacing: DesignSystem.Spacing.m) {
-                    ZStack {
-                        Circle()
-                            .fill(.tint.opacity(0.18))
-                            .frame(width: 44, height: 44)
-                        Image(systemName: "sparkles")
-                            .font(.title3)
-                            .foregroundStyle(.tint)
-                    }
+                    IconTile(systemImage: "crown.fill", tint: .orange, size: 40)
                     VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
-                        Text("Unlock PDF AI Pro")
+                        Text("Unlock PDF Editor Pro")
                             .font(.subheadline.weight(.semibold))
                         Text("AI · Edit · Sign · Free trial")
                             .font(.caption)
@@ -45,23 +38,26 @@ struct UpgradeBanner: View {
                 .padding(DesignSystem.Spacing.m)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .compatGlass(.rect(DesignSystem.Radius.medium))
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
-                        .strokeBorder(.tint.opacity(0.35), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.brand.opacity(0.25), lineWidth: 1)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .contextMenu {
                 Button {
                     Haptics.selection()
-                    dismissedAt = Date.now.timeIntervalSince1970
-                    refreshTick = UUID()
+                    withMotion(DesignSystem.Motion.layout) {
+                        dismissedAt = Date.now.timeIntervalSince1970
+                        refreshTick = UUID()
+                    }
                     AppAnalytics.log(.upgradeBannerDismissed)
                 } label: {
                     Label("Not now", systemImage: "clock")
                 }
             }
+            .transition(DesignSystem.Motion.dropTransition)
         }
     }
 }

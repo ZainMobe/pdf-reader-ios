@@ -50,7 +50,7 @@ extension Document {
     /// its pages until it has been unlocked, and "0 pages" made it look empty
     /// or broken.
     var pageCountLabel: String {
-        if pageCount <= 0 { return "Password protected" }
-        return pageCount == 1 ? "1 page" : "\(pageCount) pages"
+        if pageCount <= 0 { return String(localized: "Password protected") }
+        return pageCount == 1 ? String(localized: "1 page") : String(localized: "\(pageCount) pages")
     }
 }

@@ -49,99 +49,116 @@ struct SettingsHomeView: View {
         }
     }
 
+    private func rowLabel(_ title: LocalizedStringKey, _ systemImage: String, _ tint: Color) -> some View {
+        Label {
+            Text(title)
+                .foregroundStyle(.primary)
+        } icon: {
+            IconTile(systemImage: systemImage, tint: tint, size: 29)
+        }
+    }
+
+    @ViewBuilder
+    private var subscriptionCard: some View {
+        if entitlements.isPro {
+            HStack(spacing: DesignSystem.Spacing.m) {
+                IconTile(systemImage: "crown.fill", tint: .orange, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PDF Editor Pro")
+                        .font(.headline)
+                    Text("All Pro features are unlocked")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.title2)
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, DesignSystem.Spacing.xs)
+            .accessibilityElement(children: .combine)
+            .transition(DesignSystem.Motion.stateTransition)
+        } else {
+            Button {
+                showingPaywall = true
+            } label: {
+                HStack(spacing: DesignSystem.Spacing.m) {
+                    IconTile(systemImage: "crown.fill", tint: .orange, size: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Upgrade to Pro")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("Unlimited AI, tools and signing. Free trial.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, DesignSystem.Spacing.xs)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .transition(DesignSystem.Motion.stateTransition)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Subscription") {
-                    LabeledContent("Plan", value: entitlements.isPro ? "Pro" : "Free")
-                    // Lifetime is a one-time purchase; the subscription
-                    // management sheet would be empty for it.
-                    if entitlements.isPro {
-                        // Lifetime is a one-time purchase, and Pro can also
-                        // come from a promotional grant: neither has anything
-                        // to manage, and neither should be offered an upgrade.
-                        if let productID = entitlements.activeProductID, productID != SubscriptionTier.lifetime.id {
-                            Button {
-                                AppAnalytics.settingChanged("manage_subscription", "opened")
-                                showingManageSubscription = true
-                            } label: {
-                                Label("Manage Subscription", systemImage: "creditcard")
-                            }
-                        } else {
-                            Label("All Pro features are unlocked", systemImage: "checkmark.seal.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Button {
-                            showingPaywall = true
-                        } label: {
-                            Label("Upgrade to Pro", systemImage: "sparkles")
-                        }
-                    }
-                }
                 Section {
-                    ShareLink(
-                        item: AppLinks.appStore,
-                        subject: Text("PDF Editor"),
-                        message: Text("I use PDF Editor to scan, sign and edit PDFs on my iPhone, with on-device AI. Try it:")
-                    ) {
-                        Label("Invite Friends", systemImage: "person.2")
+                    subscriptionCard
+                    if entitlements.isPro, let productID = entitlements.activeProductID, productID != SubscriptionTier.lifetime.id {
+                        Button {
+                            AppAnalytics.settingChanged("manage_subscription", "opened")
+                            showingManageSubscription = true
+                        } label: {
+                            rowLabel("Manage Subscription", "creditcard.fill", .gray)
+                        }
                     }
-                    .simultaneousGesture(TapGesture().onEnded {
-                        AppAnalytics.log(.inviteShared, [.source: AnalyticsSource.settings.rawValue])
-                        AppAnalytics.feature(.invite, source: AnalyticsSource.settings.rawValue)
-                    })
-                    Link(destination: AppLinks.writeReview) {
-                        Label("Rate PDF Editor", systemImage: "star")
-                    }
-                    .simultaneousGesture(TapGesture().onEnded {
-                        AppAnalytics.log(.reviewPromptRequested, [.source: AnalyticsSource.settings.rawValue])
-                    })
-                } header: {
-                    Text("Spread the word")
                 } footer: {
                     if !entitlements.isPro {
-                        // Reading `usageVersion` subscribes this view to
-                        // allowance changes made elsewhere in the app.
                         let _ = entitlements.usageVersion
                         Text("Free plan: \(FreeTier.remaining(.aiAction)) AI actions, \(FreeTier.remaining(.tool)) Pro tools and \(FreeTier.remaining(.editing)) editing actions left today. Limits reset at midnight.")
+                            .numericTransition()
                     }
                 }
-                Section("Sync") {
+                Section("Documents") {
                     NavigationLink {
                         SyncStatusView()
                     } label: {
-                        Label("Cloud Storage", systemImage: "icloud")
+                        rowLabel("Cloud Storage", "icloud.fill", .blue)
                     }
-                }
-                Section("Profile") {
-                    NavigationLink {
-                        ProfileEditorView()
-                    } label: {
-                        Label("Auto-Fill Profile", systemImage: "person.text.rectangle")
-                    }
-                }
-                Section("Signatures") {
                     NavigationLink {
                         SignatureManagerView()
                     } label: {
-                        Label("Manage Signatures", systemImage: "signature")
+                        rowLabel("Manage Signatures", "signature", .indigo)
+                    }
+                    NavigationLink {
+                        ProfileEditorView()
+                    } label: {
+                        rowLabel("Auto-Fill Profile", "person.text.rectangle.fill", .green)
                     }
                 }
                 Section("Reading") {
-                    Picker("Page Mode", selection: $displayModeRaw) {
+                    Picker(selection: $displayModeRaw) {
                         Text("Single Page").tag(PDFDisplayMode.singlePage.rawValue)
                         Text("Continuous").tag(PDFDisplayMode.singlePageContinuous.rawValue)
                         Text("Two Up").tag(PDFDisplayMode.twoUp.rawValue)
                         Text("Two Up Continuous").tag(PDFDisplayMode.twoUpContinuous.rawValue)
+                    } label: {
+                        rowLabel("Page Mode", "book.pages.fill", .orange)
                     }
-                    Picker("Scroll Direction", selection: $displayDirectionRaw) {
+                    Picker(selection: $displayDirectionRaw) {
                         Text("Vertical").tag(PDFDisplayDirection.vertical.rawValue)
                         Text("Horizontal").tag(PDFDisplayDirection.horizontal.rawValue)
+                    } label: {
+                        rowLabel("Scroll Direction", "arrow.up.arrow.down", .teal)
                     }
-                }
-                Section("Markup") {
-                    Picker("Highlight Color", selection: $highlightColorRaw) {
+                    Picker(selection: $highlightColorRaw) {
                         ForEach(HighlightColor.allCases) { color in
                             HStack {
                                 Circle()
@@ -151,33 +168,44 @@ struct SettingsHomeView: View {
                             }
                             .tag(color.rawValue)
                         }
+                    } label: {
+                        rowLabel("Highlight Color", "highlighter", .yellow)
                     }
                 }
-                Section("AI") {
+                Section {
                     if AIEngine.isCloudConfigured {
-                        Picker("Processing", selection: $aiProcessingModeRaw) {
+                        Picker(selection: $aiProcessingModeRaw) {
                             ForEach(AIProcessingMode.allCases) { mode in
                                 Text(mode.displayName).tag(mode.rawValue)
                             }
+                        } label: {
+                            rowLabel("Processing", "cpu.fill", .purple)
                         }
-                        Toggle("Allow Cloud AI", isOn: Binding(
+                        Toggle(isOn: Binding(
                             get: { cloudAIConsent },
                             set: { value in
                                 cloudAIConsent = value
                                 AppAnalytics.settingChanged("cloud_ai_consent", value ? "on" : "off")
                             }
-                        ))
+                        )) {
+                            rowLabel("Allow Cloud AI", "cloud.fill", .brand)
+                        }
                     }
-                    LabeledContent("Active engine", value: AIEngine.availability().backend?.displayName ?? "Unavailable")
+                    LabeledContent {
+                        Text(AIEngine.availability().backend?.displayName ?? "Unavailable")
+                    } label: {
+                        rowLabel("Active engine", "sparkles", .pink)
+                    }
+                } header: {
+                    Text("AI")
+                } footer: {
                     Text(aiFooter)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
                 }
                 Section {
-                    Toggle("Share Usage Analytics", isOn: $analyticsEnabled)
-                    // Required wherever a consent message applies (EEA, UK,
-                    // Switzerland, some US states): people must be able to
-                    // change their ad choices at any time.
+                    Toggle(isOn: $analyticsEnabled) {
+                        rowLabel("Share Usage Analytics", "chart.bar.fill", .gray)
+                    }
                     if ads.isPrivacyOptionsRequired && !entitlements.isPro {
                         Button {
                             AppAnalytics.settingChanged("ad_privacy_choices", "opened")
@@ -189,7 +217,7 @@ struct SettingsHomeView: View {
                                 }
                             }
                         } label: {
-                            Label("Ad Privacy Choices", systemImage: "hand.raised")
+                            rowLabel("Ad Privacy Choices", "hand.raised.fill", .blue)
                         }
                     }
                 } header: {
@@ -197,7 +225,27 @@ struct SettingsHomeView: View {
                 } footer: {
                     Text("Anonymous usage data, such as which screens and tools are used, helps us decide what to improve next. It never includes your documents, file names or anything you type.")
                 }
+                Section("Spread the word") {
+                    ShareLink(
+                        item: AppLinks.appStore,
+                        subject: Text("PDF Editor"),
+                        message: Text("I use PDF Editor to scan, sign and edit PDFs on my iPhone, with on-device AI. Try it:")
+                    ) {
+                        rowLabel("Invite Friends", "person.2.fill", .pink)
+                    }
+                    .simultaneousGesture(TapGesture().onEnded {
+                        AppAnalytics.log(.inviteShared, [.source: AnalyticsSource.settings.rawValue])
+                        AppAnalytics.feature(.invite, source: AnalyticsSource.settings.rawValue)
+                    })
+                    Link(destination: AppLinks.writeReview) {
+                        rowLabel("Rate PDF Editor", "star.fill", .orange)
+                    }
+                    .simultaneousGesture(TapGesture().onEnded {
+                        AppAnalytics.log(.reviewPromptRequested, [.source: AnalyticsSource.settings.rawValue])
+                    })
+                }
                 #if DEBUG
+                if AdsConfig.isEnabled {
                 Section {
                     // Same UserDefaults key AdsDebug.forceEEA reads.
                     Toggle("Test as an EEA user", isOn: $debugForceEEA)
@@ -208,19 +256,27 @@ struct SettingsHomeView: View {
                 } footer: {
                     Text("Debug builds always use Google's test ads. Reset consent, then relaunch, to see the consent message again.")
                 }
+                }
                 #endif
-                Section("Legal") {
+                Section("About") {
                     Link(destination: URL(string: "https://propdfeditor.online/terms.html")!) {
-                        Label("Terms of Service", systemImage: "doc.text")
+                        rowLabel("Terms of Service", "doc.text.fill", .gray)
                     }
                     Link(destination: URL(string: "https://propdfeditor.online/privacy.html")!) {
-                        Label("Privacy Policy", systemImage: "lock.shield")
+                        rowLabel("Privacy Policy", "lock.shield.fill", .gray)
+                    }
+                    LabeledContent {
+                        Text(Self.versionString)
+                    } label: {
+                        rowLabel("Version", "info.circle.fill", .gray)
                     }
                 }
-                Section("About") {
-                    LabeledContent("Version", value: Self.versionString)
-                }
             }
+            .motion(DesignSystem.Motion.content, value: entitlements.isPro)
+            .motion(DesignSystem.Motion.content, value: entitlements.usageVersion)
+            .motion(DesignSystem.Motion.content, value: aiProcessingModeRaw)
+            .motion(DesignSystem.Motion.content, value: ads.isPrivacyOptionsRequired)
+            .readableContentWidth()
             .navigationTitle("Settings")
             .sheet(isPresented: $showingPaywall) {
                 PaywallView(source: .settings)

@@ -81,6 +81,10 @@ struct RootView: View {
         .onChange(of: ScreenshotDemo.shared.askDismissToken) { _, _ in
             showingAskLibrary = false
         }
+        .onChange(of: ScreenshotDemo.shared.paywallToken) { _, _ in
+            paywallSource = .settings
+            showingPaywall = true
+        }
         #endif
         .onChange(of: selection) { _, tab in
             AppAnalytics.log(.tabSelected, [.tab: tab.analyticsName])
@@ -121,7 +125,7 @@ struct RootView: View {
                 IncomingFileBanner(banner: banner)
                     .padding(.horizontal, DesignSystem.Spacing.l)
                     .padding(.top, DesignSystem.Spacing.s)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(DesignSystem.Motion.dropTransition)
             }
         }
         .fullScreenCover(isPresented: $showingScanner) {
@@ -136,12 +140,16 @@ struct RootView: View {
                     ProgressView()
                     Text(isProcessingScan ? "Running OCR…" : "Adding to Library…")
                         .font(.footnote)
+                        .contentTransition(.opacity)
                 }
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.vertical, DesignSystem.Spacing.m)
                 .compatGlass(.capsule)
+                .transition(DesignSystem.Motion.riseTransition)
             }
         }
+        .motion(DesignSystem.Motion.content, value: isProcessingScan)
+        .motion(DesignSystem.Motion.content, value: incomingRouter.inFlightCount > 0)
         .alert(
             "Couldn't add document",
             isPresented: Binding(
@@ -242,8 +250,9 @@ struct RootView: View {
                 defer { isProcessingScan = false }
                 let started = Date()
                 do {
-                    try await ScanToPDF.createDocument(from: images, in: modelContext)
+                    let scanned = try await ScanToPDF.createDocument(from: images, in: modelContext)
                     ScanAnalytics.completed(pages: images.count, source: .addTab, startedAt: started, context: modelContext)
+                    incomingRouter.openDocument(scanned.id, source: .addTab)
                     Haptics.success()
                     ReviewPrompt.requestIfNeeded(using: requestReview)
                 } catch {
@@ -328,64 +337,6 @@ private struct IncomingFileBanner: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-    }
-}
-
-/// Full-screen Add destination with the three creation actions.
-private struct AddHomeView: View {
-    let onScan: () -> Void
-    let onImport: () -> Void
-    let onNewBlank: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Add to Library") {
-                    if VNDocumentCameraViewController.isSupported {
-                        Button(action: onScan) {
-                            row(
-                                "Scan Document",
-                                systemImage: "doc.viewfinder",
-                                subtitle: "Capture paper documents with OCR"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button(action: onImport) {
-                        row(
-                            "Import Files",
-                            systemImage: "square.and.arrow.down",
-                            subtitle: "PDFs and images from Files or other apps"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    Button(action: onNewBlank) {
-                        row(
-                            "New Blank PDF",
-                            systemImage: "doc.badge.plus",
-                            subtitle: "Create an empty document"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .navigationTitle("Add")
-        }
-        .trackScreen(.add)
-    }
-
-    private func row(_ title: String, systemImage: String, subtitle: String) -> some View {
-        HStack(spacing: DesignSystem.Spacing.m) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
-                Text(title).foregroundStyle(.primary)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
     }
 }
 

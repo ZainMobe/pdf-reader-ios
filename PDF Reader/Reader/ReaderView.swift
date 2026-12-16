@@ -1,5 +1,6 @@
 import SwiftUI
 import PDFKit
+import SwiftData
 import StoreKit
 
 /// ReaderView — the full reading surface for a single `Document`.
@@ -19,10 +20,13 @@ struct ReaderView: View {
     @State private var didApplyDefaults = false
     @AppStorage(ReaderTheme.storageKey) private var themeRaw: String = ReaderTheme.light.rawValue
     @State private var showingReflow = false
-    @State private var showingSummary = false
-    @State private var showingChat = false
-    @State private var showingTranslate = false
-    @State private var showingExtract = false
+    @State private var aiPanel: ReaderAIPanel?
+    @State private var aiPanelStyle: ReaderAIPanelStyle = .sheet
+    @State private var foldGeometry = FoldGeometry()
+    @State private var chromeHidden = false
+    @State private var safeInsets = EdgeInsets()
+    @State private var chromeHideTask: Task<Void, Never>?
+    @AppStorage("reader.sidebarPinned") private var sidebarPinned = false
     @State private var showingFormFill = false
     @State private var showingSearch = false
     @State private var showingInfo = false
@@ -88,12 +92,13 @@ struct ReaderView: View {
     @State private var showingCloudConsent = false
     @State private var pendingAIAction: (() -> Void)?
 
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.openWindow) private var openWindow
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
 
-    var body: some View {
+    private var pdfSurface: some View {
         Group {
             if isPreparing {
                 ProgressView("Opening…")
@@ -106,11 +111,13 @@ struct ReaderView: View {
                 PDFKitView(
                     url: document.fileURL,
                     documentID: document.id,
-                    displayMode: $displayMode,
+                    displayMode: effectiveDisplayMode,
                     displayDirection: $displayDirection,
                     controller: controller,
                     isRedactingArea: controller.isRedactingArea,
                     theme: readerTheme,
+                    isPagedReading: isPagedReading,
+                    onPageTap: { toggleChrome() },
                     onPencilAction: { startInk(source: .readerPencil) },
                     onAnnotationTapped: { annotation in
                         editingAnnotation = EditableAnnotation(annotation: annotation)
@@ -120,11 +127,22 @@ struct ReaderView: View {
                 .background(Color(uiColor: readerTheme.viewBackground))
             }
         }
-        .ignoresSafeArea(.container, edges: .bottom)
+    }
+
+    var body: some View {
+        workspace
         // The tab bar belongs to the app's top level, not to a document. Left
         // visible, it sat on top of the bottom of every page (footers, page
         // numbers, signature lines).
         .toolbar(.hidden, for: .tabBar)
+        .toolbar(isImmersive ? .hidden : .visible, for: .navigationBar)
+        .statusBarHidden(isImmersive)
+        .onChange(of: isPagedReading) { _, paged in
+            if paged { scheduleChromeHide() } else { showChrome(autoHide: false) }
+        }
+        .onChange(of: document.lastPageIndex) { _, _ in
+            if isPagedReading { hideChrome() }
+        }
         .overlay(alignment: .bottom) {
             if let placementHint, readAloud.state == .idle {
                 Text(placementHint)
@@ -263,16 +281,7 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                // Flush the debounced annotation save first so the shared
-                // file includes an edit made a moment ago.
-                ShareLink(item: document.shareItem, preview: document.sharePreview) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                .simultaneousGesture(TapGesture().onEnded {
-                    controller.flushSave()
-                    AppAnalytics.log(.documentShared, [.source: AnalyticsSource.reader.rawValue])
-                    AppAnalytics.feature(.shareDocument, source: AnalyticsSource.reader.rawValue)
-                })
+                viewMenu
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -284,21 +293,14 @@ struct ReaderView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    sidebarSnapshotPageIndex = controller.currentPageIndex ?? 0
-                    AppAnalytics.readerAction(.browseSidebar)
-                    showingSidebar = true
+                    openBrowse()
                 } label: {
-                    Label("Browse", systemImage: "list.bullet.below.rectangle")
+                    Label("Browse", systemImage: canPinSidebar ? "sidebar.left" : "list.bullet.below.rectangle")
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    toggleReadAloud()
-                } label: {
-                    Label(
-                        readAloud.state == .idle ? "Listen" : "Stop",
-                        systemImage: readAloud.state == .idle ? "speaker.wave.2" : "speaker.slash"
-                    )
+            if AIEngine.availability().isReady || AIEngine.availability() == .needsCloudConsent {
+                ToolbarItem(placement: .topBarTrailing) {
+                    aiMenu
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -309,49 +311,27 @@ struct ReaderView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    // Non-consuming check: the signature allowance is charged
-                    // when a signature is actually placed, not when the
-                    // picker is opened and cancelled.
-                    if entitlements.canUse(.signing) {
-                        showingSignatureSheet = true
-                    } else {
-                        paywallSource = .reader
-                        showingPaywall = true
-                    }
+                    startSigning()
                 } label: {
                     proLabel("Sign", systemImage: "signature")
                 }
             }
-            if AIEngine.availability().isReady || AIEngine.availability() == .needsCloudConsent {
-                ToolbarItem(placement: .topBarTrailing) {
-                    aiMenu
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
-                viewMenu
+                moreMenu
             }
         }
         .cloudAIConsent(isPresented: $showingCloudConsent) {
             pendingAIAction?()
             pendingAIAction = nil
         }
-        .sheet(isPresented: $showingSummary) {
-            SummarySheet(document: document)
+        .sheet(item: aiPanelBinding(for: .sheet)) { panel in
+            aiPanelView(panel)
         }
         #if DEBUG
         .task(id: ScreenshotDemo.shared.readerCommand?.id) {
             await runScreenshotDemoCommand()
         }
         #endif
-        .sheet(isPresented: $showingChat) {
-            ChatSheet(document: document)
-        }
-        .sheet(isPresented: $showingTranslate) {
-            TranslateSheet(document: document)
-        }
-        .sheet(isPresented: $showingExtract) {
-            ExtractSheet(document: document)
-        }
         .sheet(isPresented: $showingFormFill) {
             FormFillSheet(document: document) {
                 pdfReloadToken = UUID()
@@ -541,11 +521,13 @@ struct ReaderView: View {
         let signaturePage = ScreenshotDemoDocuments.leaseSignaturePage
         switch command.action {
         case .summary:
-            showingSummary = true
+            openAIPanel(.summary)
         case .chat:
-            showingChat = true
+            openAIPanel(.chat)
         case .extract:
-            showingExtract = true
+            openAIPanel(.extract)
+        case .translate:
+            openAIPanel(.translate)
         case .placeSignature:
             placementTrigger = PlacementTrigger(image: signature, pageIndex: signaturePage)
         case .stampSignature:
@@ -554,13 +536,342 @@ struct ReaderView: View {
         case .goToPage(let index):
             controller.goToPage(index)
         case .dismiss:
-            showingSummary = false
-            showingChat = false
-            showingExtract = false
+            aiPanel = nil
             placementTrigger = nil
         }
     }
     #endif
+
+    private var posture: FoldPosture {
+        foldGeometry.posture(isHalfOpen: FoldState.shared.effectiveHalfOpen)
+    }
+
+    private var workspaceSize: CGSize { foldGeometry.frameInWindow.size }
+
+    private var isLargeScreen: Bool {
+        foldGeometry.windowBounds.height >= 600 && foldGeometry.windowBounds.width >= 600
+    }
+
+    private var canPinSidebar: Bool {
+        isLargeScreen && posture != .tabletop && workspaceSize.width >= 800 && !isLocked && !openFailed
+    }
+
+    private var showsPinnedSidebar: Bool {
+        sidebarPinned && canPinSidebar && !showsAIPanelBesidePage
+    }
+
+    private var pageAreaWidth: CGFloat {
+        workspaceSize.width
+            - (showsPinnedSidebar ? Self.sidebarWidth : 0)
+            - (showsAIPanelBesidePage ? aiPanelWidth : 0)
+    }
+
+    private static let sidebarWidth: CGFloat = 300
+    private static let cornerClearance: CGFloat = 28
+
+    private var usesDefaultLayout: Bool {
+        displayMode == .singlePageContinuous && displayDirection == .vertical
+    }
+
+    private var isPagedReading: Bool {
+        isLargeScreen && posture != .tabletop && usesDefaultLayout && !isLocked && !openFailed
+    }
+
+    private var showsSpread: Bool {
+        isPagedReading
+            && pageAreaWidth >= 700
+            && pageAreaWidth > workspaceSize.height * 1.15
+    }
+
+    private var effectiveDisplayMode: Binding<PDFDisplayMode> {
+        Binding(
+            get: {
+                guard isPagedReading else { return displayMode }
+                return showsSpread ? .twoUp : .singlePage
+            },
+            set: { displayMode = $0 }
+        )
+    }
+
+    private var bookPadding: EdgeInsets {
+        guard posture == .book, !showsPinnedSidebar, !showsAIPanelBesidePage else { return EdgeInsets() }
+        let leading = foldGeometry.localFoldX
+        let trailing = foldGeometry.frameInWindow.width - leading
+        return EdgeInsets(
+            top: 0,
+            leading: max(0, leading - trailing),
+            bottom: 0,
+            trailing: max(0, trailing - leading)
+        )
+    }
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if showsPinnedSidebar {
+                    ReaderSidebarView(
+                        document: document,
+                        currentPageIndex: document.lastPageIndex,
+                        onNavigatePage: { index in controller.goToPage(index) },
+                        onNavigateDestination: { index, point in controller.go(toPageIndex: index, point: point) },
+                        onNavigateAnnotation: { index, bounds in controller.navigate(toAnnotationAtPageIndex: index, bounds: bounds) },
+                        onClose: { withAnimation(DesignSystem.Motion.snappy) { sidebarPinned = false } }
+                    )
+                    .padding(.top, isPagedReading ? max(safeInsets.top, Self.cornerClearance) : 0)
+                    .padding(.leading, isPagedReading ? safeInsets.leading : 0)
+                    .padding(.bottom, isPagedReading ? safeInsets.bottom : 0)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .frame(width: Self.sidebarWidth + (isPagedReading ? safeInsets.leading : 0))
+                    .transition(.move(edge: .leading))
+                    Divider()
+                }
+                pdfSurface
+                    .padding(bookPadding)
+                    .background(Color(uiColor: readerTheme.viewBackground))
+                if let aiPanel, showsAIPanelBesidePage {
+                    Divider()
+                    IsolatedPanelHost(
+                        content: aiPanelView(aiPanel)
+                            .environment(\.aiPanelClose) {
+                                withAnimation(DesignSystem.Motion.snappy) { self.aiPanel = nil }
+                            }
+                            .environment(\.modelContext, modelContext)
+                            .tint(.brand)
+                    )
+                    .padding(.top, isPagedReading ? max(safeInsets.top, Self.cornerClearance) : 0)
+                    .padding(.trailing, isPagedReading ? safeInsets.trailing : 0)
+                    .background(Color(uiColor: .systemBackground))
+                    .frame(width: aiPanelWidth + (isPagedReading ? safeInsets.trailing : 0))
+                    .transition(.move(edge: .trailing))
+                }
+            }
+            .frame(height: posture == .tabletop ? max(0, foldGeometry.localFoldY - FoldGeometry.gutter) : nil)
+            .frame(maxHeight: posture == .tabletop ? nil : .infinity)
+            .clipped()
+            if posture == .tabletop {
+                Color(uiColor: .secondarySystemBackground)
+                    .frame(height: FoldGeometry.gutter * 2)
+                deck
+            }
+        }
+        .ignoresSafeArea(.container, edges: isPagedReading ? .all : .bottom)
+        .background {
+            Color.clear
+                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets in
+                    withMotion(DesignSystem.Motion.snappy) { safeInsets = insets }
+                }
+        }
+        .ignoresSafeArea(.keyboard)
+        .readFoldGeometry($foldGeometry)
+        .background(
+            InteractivePopBlocker(isBlocked: isPagedReading) { touched in
+                if let pdfView = controller.pdfView, let touched, touched.isDescendant(of: pdfView) { return }
+                chromeHideTask?.cancel()
+            }
+                .frame(width: 0, height: 0)
+        )
+        .animation(DesignSystem.Motion.snappy, value: posture)
+        .animation(DesignSystem.Motion.snappy, value: showsPinnedSidebar)
+        .animation(DesignSystem.Motion.snappy, value: showsAIPanelBesidePage)
+    }
+
+    private var deck: some View {
+        ReaderDeck(
+            actions: deckActions,
+            pageIndex: document.lastPageIndex,
+            pageCount: document.pageCount,
+            isListening: readAloud.state != .idle,
+            onPrevious: { controller.goToPage(max(0, document.lastPageIndex - 1)) },
+            onNext: { controller.goToPage(min(document.pageCount - 1, document.lastPageIndex + 1)) },
+            onToggleListen: { toggleReadAloud() },
+            onZoomOut: { zoom(by: 1 / 1.25) },
+            onZoomIn: { zoom(by: 1.25) }
+        )
+    }
+
+    private var deckActions: [ReaderDeck.Action] {
+        var actions: [ReaderDeck.Action] = [
+            .init(id: "find", title: "Find", systemImage: "magnifyingglass", tint: .blue) {
+                AppAnalytics.readerAction(.findInDocument)
+                showingSearch = true
+            },
+            .init(id: "browse", title: "Pages", systemImage: "square.grid.2x2", tint: .indigo) {
+                openBrowse()
+            },
+            .init(id: "highlight", title: "Highlight", systemImage: "highlighter", tint: .yellow) {
+                if controller.highlightSelection() {
+                    let color = UserDefaults.standard.string(forKey: AppSettings.highlightColor) ?? "yellow"
+                    AppAnalytics.annotation(.highlight, [.option: color])
+                } else {
+                    showPlacementHint(String(localized: "Select text on the page first."))
+                }
+            },
+            .init(id: "note", title: "Sticky Note", systemImage: "note.text.badge.plus", tint: .orange) {
+                noteText = ""
+                showingNotePrompt = true
+            },
+            .init(id: "ink", title: "Ink", systemImage: "scribble.variable", tint: .teal) {
+                startInk(source: .reader)
+            },
+            .init(id: "text", title: "Add Text", systemImage: "character.textbox", tint: .cyan) {
+                startAddText()
+            },
+            .init(id: "sign", title: "Sign", systemImage: "signature", tint: .green) {
+                startSigning()
+            },
+        ]
+        if AIEngine.availability().isReady || AIEngine.availability() == .needsCloudConsent {
+            actions += [
+                .init(id: "summary", title: "Summarize", systemImage: "text.alignleft", tint: .blue) {
+                    logAITap(.summarize)
+                    aiGated { openAIPanel(.summary) }
+                },
+                .init(id: "chat", title: "Chat", systemImage: "message", tint: .purple) {
+                    logAITap(.chat)
+                    aiGated { openAIPanel(.chat) }
+                },
+                .init(id: "translate", title: "Translate", systemImage: "character.bubble", tint: .green) {
+                    logAITap(.translate)
+                    aiGated { openAIPanel(.translate) }
+                },
+                .init(id: "extract", title: "Extract Data", systemImage: "tablecells", tint: .orange) {
+                    logAITap(.extract)
+                    aiGated { openAIPanel(.extract) }
+                },
+            ]
+        }
+        actions.append(
+            .init(id: "textView", title: "Text View", systemImage: "text.justify.left", tint: .gray) {
+                AppAnalytics.readerAction(.textView)
+                showingReflow = true
+            }
+        )
+        return actions
+    }
+
+    private func zoom(by factor: CGFloat) {
+        guard let pdfView = controller.pdfView else { return }
+        let target = pdfView.scaleFactor * factor
+        pdfView.autoScales = false
+        pdfView.scaleFactor = min(max(target, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+    }
+
+    private var isImmersive: Bool {
+        isPagedReading && chromeHidden
+    }
+
+    private func toggleChrome() {
+        guard isPagedReading else { return }
+        if chromeHidden {
+            showChrome(autoHide: true)
+        } else {
+            hideChrome()
+        }
+    }
+
+    private func showChrome(autoHide: Bool) {
+        chromeHideTask?.cancel()
+        withMotion(DesignSystem.Motion.snappy) { chromeHidden = false }
+        if autoHide { scheduleChromeHide() }
+    }
+
+    private func hideChrome() {
+        chromeHideTask?.cancel()
+        guard !chromeHidden else { return }
+        withMotion(DesignSystem.Motion.snappy) { chromeHidden = true }
+    }
+
+    private func scheduleChromeHide() {
+        chromeHideTask?.cancel()
+        chromeHideTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, isPagedReading else { return }
+            hideChrome()
+        }
+    }
+
+    private func openBrowse() {
+        AppAnalytics.readerAction(.browseSidebar)
+        if canPinSidebar {
+            withAnimation(DesignSystem.Motion.snappy) { sidebarPinned.toggle() }
+        } else {
+            sidebarSnapshotPageIndex = controller.currentPageIndex ?? 0
+            showingSidebar = true
+        }
+    }
+
+    private func startSigning() {
+        // Non-consuming check: the signature allowance is charged when a
+        // signature is actually placed, not when the picker is opened.
+        if entitlements.canUse(.signing) {
+            showingSignatureSheet = true
+        } else {
+            paywallSource = .reader
+            showingPaywall = true
+        }
+    }
+
+    private func startAddText() {
+        // Charged when the text is actually added, not on Cancel.
+        if entitlements.canUse(.editing) {
+            showingAddText = true
+        } else {
+            paywallSource = .reader
+            showingPaywall = true
+        }
+    }
+
+    private func openAIPanel(_ panel: ReaderAIPanel) {
+        if posture != .tabletop && isLargeScreen && workspaceSize.width >= 800 {
+            aiPanelStyle = .besidePage
+        } else {
+            aiPanelStyle = .sheet
+        }
+        withAnimation(DesignSystem.Motion.snappy) { aiPanel = panel }
+    }
+
+    private var showsAIPanelBesidePage: Bool {
+        aiPanel != nil && aiPanelStyle == .besidePage && posture != .tabletop
+    }
+
+    private var aiPanelWidth: CGFloat {
+        guard aiPanel == .translate else { return 340 }
+        if posture == .book {
+            return max(300, foldGeometry.frameInWindow.width - foldGeometry.localFoldX - FoldGeometry.gutter)
+        }
+        return max(300, workspaceSize.width / 2)
+    }
+
+    private func aiPanelBinding(for style: ReaderAIPanelStyle) -> Binding<ReaderAIPanel?> {
+        Binding(
+            get: { aiPanelStyle == style ? aiPanel : nil },
+            set: { aiPanel = $0 }
+        )
+    }
+
+    private var linkedPage: Binding<Int> {
+        Binding(
+            get: { document.lastPageIndex },
+            set: { index in
+                guard index != document.lastPageIndex else { return }
+                controller.goToPage(index)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func aiPanelView(_ panel: ReaderAIPanel) -> some View {
+        switch panel {
+        case .summary:
+            SummarySheet(document: document)
+        case .chat:
+            ChatSheet(document: document)
+        case .translate:
+            TranslateSheet(document: document, linkedPage: aiPanelStyle == .besidePage ? linkedPage : nil)
+        case .extract:
+            ExtractSheet(document: document)
+        }
+    }
 
     private var markupMenu: some View {
         Menu {
@@ -591,13 +902,7 @@ struct ReaderView: View {
     private var editMenu: some View {
         Menu {
             Button {
-                // Charged when the text is actually added, not on Cancel.
-                if entitlements.canUse(.editing) {
-                    showingAddText = true
-                } else {
-                    paywallSource = .reader
-                    showingPaywall = true
-                }
+                startAddText()
             } label: {
                 proItem("Add Text", systemImage: "character.textbox")
             }
@@ -692,25 +997,25 @@ struct ReaderView: View {
         Menu {
             Button {
                 logAITap(.summarize)
-                aiGated { showingSummary = true }
+                aiGated { openAIPanel(.summary) }
             } label: {
                 proItem("Summarize", systemImage: "text.alignleft")
             }
             Button {
                 logAITap(.chat)
-                aiGated { showingChat = true }
+                aiGated { openAIPanel(.chat) }
             } label: {
                 proItem("Chat with PDF", systemImage: "message")
             }
             Button {
                 logAITap(.translate)
-                aiGated { showingTranslate = true }
+                aiGated { openAIPanel(.translate) }
             } label: {
                 proItem("Translate", systemImage: "character.bubble")
             }
             Button {
                 logAITap(.extract)
-                aiGated { showingExtract = true }
+                aiGated { openAIPanel(.extract) }
             } label: {
                 proItem("Extract Data", systemImage: "tablecells")
             }
@@ -756,6 +1061,30 @@ struct ReaderView: View {
                     Label(theme.title, systemImage: theme.systemImage).tag(theme.rawValue)
                 }
             }
+        } label: {
+            Label("View Options", systemImage: "textformat.size")
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            ShareLink(item: document.shareItem, preview: document.sharePreview) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            .simultaneousGesture(TapGesture().onEnded {
+                controller.flushSave()
+                AppAnalytics.log(.documentShared, [.source: AnalyticsSource.reader.rawValue])
+                AppAnalytics.feature(.shareDocument, source: AnalyticsSource.reader.rawValue)
+            })
+            Button {
+                toggleReadAloud()
+            } label: {
+                Label(
+                    readAloud.state == .idle ? "Listen" : "Stop Listening",
+                    systemImage: readAloud.state == .idle ? "speaker.wave.2" : "speaker.slash"
+                )
+            }
+            Divider()
             Button {
                 AppAnalytics.readerAction(.textView)
                 showingReflow = true
@@ -786,7 +1115,7 @@ struct ReaderView: View {
                 }
             }
         } label: {
-            Label("View Options", systemImage: "rectangle.grid.1x2")
+            Label("More", systemImage: "ellipsis")
         }
     }
 
@@ -1037,11 +1366,13 @@ struct ReaderView: View {
     /// appends "(Pro)" to the title when the feature is locked.
     @ViewBuilder
     private func proItem(_ title: String, systemImage: String, feature: ProFeature = .editing) -> some View {
+        let localizedTitle = String(localized: String.LocalizationValue(title))
         if entitlements.isPro {
-            Label(title, systemImage: systemImage)
+            Label(localizedTitle, systemImage: systemImage)
         } else {
             let _ = entitlements.usageVersion
-            Label("\(title) \(FreeTier.suffix(for: feature))", systemImage: systemImage)
+            let label = "\(localizedTitle) \(FreeTier.suffix(for: feature))"
+            Label(label, systemImage: systemImage)
         }
     }
 
@@ -1060,3 +1391,16 @@ private struct PlacementTrigger: Identifiable {
     let pageIndex: Int
 }
 
+private enum ReaderAIPanel: String, Identifiable {
+    case summary
+    case chat
+    case translate
+    case extract
+
+    var id: String { rawValue }
+}
+
+private enum ReaderAIPanelStyle {
+    case besidePage
+    case sheet
+}

@@ -1,3 +1,4 @@
+import NaturalLanguage
 import SwiftUI
 
 /// Renders the light Markdown that AI answers come back in: headings,
@@ -22,11 +23,15 @@ struct MarkdownText: View {
                     HStack(alignment: .firstTextBaseline, spacing: DesignSystem.Spacing.s) {
                         Text("\u{2022}")
                         Text(Self.inline(content))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 case .numbered(let marker, let content):
                     HStack(alignment: .firstTextBaseline, spacing: DesignSystem.Spacing.s) {
                         Text(marker).monospacedDigit()
                         Text(Self.inline(content))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 case .paragraph(let content):
                     Text(Self.inline(content))
@@ -36,6 +41,14 @@ struct MarkdownText: View {
         .font(.body)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.layoutDirection, Self.direction(of: text))
+    }
+
+    static func direction(of text: String) -> LayoutDirection {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(String(text.prefix(400)))
+        guard let language = recognizer.dominantLanguage else { return .leftToRight }
+        return Locale.Language(identifier: language.rawValue).characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
     }
 
     private enum Block {

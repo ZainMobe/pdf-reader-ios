@@ -37,7 +37,7 @@ final class ReaderController {
 
     /// Fires with the new page index whenever the visible page changes.
     var onPageChanged: ((Int) -> Void)?
-    private var pageObserver: NSObjectProtocol?
+    @ObservationIgnored private var pageObserver: NSObjectProtocol?
 
     /// Last page the user was on in this session. Restored when the host
     /// rebuilds the `PDFView` (password unlock, form fill, page edits).

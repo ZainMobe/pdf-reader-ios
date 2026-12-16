@@ -59,6 +59,7 @@ struct ProfileEditorView: View {
                     Label("Enter a valid email address, like name@example.com", systemImage: "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .transition(.opacity)
                 }
                 TextField("Phone", text: $phoneDraft)
                     .textContentType(.telephoneNumber)
@@ -67,6 +68,7 @@ struct ProfileEditorView: View {
                     Label("Enter a phone number using digits, spaces, + or -", systemImage: "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .transition(.opacity)
                 }
             }
             Section("Address") {
@@ -102,6 +104,8 @@ struct ProfileEditorView: View {
                 }
             }
         }
+        .motion(DesignSystem.Motion.snappy, value: emailInvalid)
+        .motion(DesignSystem.Motion.snappy, value: phoneInvalid)
         .navigationTitle("Auto-Fill Profile")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

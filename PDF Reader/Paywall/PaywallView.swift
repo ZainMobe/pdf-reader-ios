@@ -26,12 +26,24 @@ struct PaywallView: View {
     @State private var rewardUnlockedMessage: String?
     private let rewarded = RewardedAdController.shared
 
-    private let features: [(systemImage: String, title: String, subtitle: String)] = [
-        ("sparkles", "On-device AI", "Summarize, chat, translate — on-device first."),
-        ("pencil.and.outline", "Full editor", "Edit text, images, pages, redact, and fill forms."),
-        ("signature", "Unlimited signing", "Sign anywhere with your saved signatures."),
-        ("icloud", "Cloud sync", "iCloud, Dropbox, Drive, OneDrive — coming soon."),
-        ("nosign", "No ads", "A clean, distraction-free app."),
+    private struct Feature: Identifiable {
+        let systemImage: String
+        let tint: Color
+        let title: LocalizedStringKey
+        let subtitle: LocalizedStringKey
+        var id: String { systemImage }
+    }
+
+    private var features: [Feature] {
+        allFeatures.filter { AdsConfig.isEnabled || $0.systemImage != "nosign" }
+    }
+
+    private let allFeatures: [Feature] = [
+        Feature(systemImage: "sparkles", tint: .purple, title: "Unlimited AI", subtitle: "Summarize, chat, translate and extract from any PDF."),
+        Feature(systemImage: "wrench.and.screwdriver.fill", tint: .orange, title: "Every PDF tool", subtitle: "Merge, split, compress, convert, protect and more."),
+        Feature(systemImage: "pencil.and.outline", tint: .blue, title: "Full editor", subtitle: "Edit text, images, pages, redact, and fill forms."),
+        Feature(systemImage: "signature", tint: .indigo, title: "Unlimited signing", subtitle: "Sign anywhere with your saved signatures."),
+        Feature(systemImage: "nosign", tint: .green, title: "No ads", subtitle: "A clean, distraction-free app."),
     ]
 
     var body: some View {
@@ -41,17 +53,28 @@ struct PaywallView: View {
                     hero
                     featureList
                     tierPicker
-                    cta
                     rewardedUnlock
-                    fineprint
                 }
-                .padding(DesignSystem.Spacing.l)
+                .padding(.horizontal, DesignSystem.Spacing.l)
+                .padding(.bottom, DesignSystem.Spacing.l)
             }
-            .navigationTitle("PDF AI Pro")
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                purchasePanel
+            }
+            .navigationTitle("PDF Editor Pro")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
                 }
             }
             .task { await loadOfferings() }
@@ -112,7 +135,7 @@ struct PaywallView: View {
             }
             .fullScreenCover(isPresented: $showingCelebration) {
                 CelebrationView(
-                    title: "You're Pro!",
+                    title: String(localized: "You're Pro!"),
                     subtitle: celebrationSubtitle
                 ) {
                     Haptics.success()
@@ -125,9 +148,9 @@ struct PaywallView: View {
 
     private var celebrationSubtitle: String {
         if celebratesTrial {
-            return "Your free trial just started.\nEvery Pro feature is unlocked."
+            return String(localized: "Your free trial just started.\nEvery Pro feature is unlocked.")
         }
-        return "Every Pro feature is now unlocked.\nThank you for supporting PDF AI."
+        return String(localized: "Every Pro feature is now unlocked.\nThank you for supporting PDF Editor.")
     }
 
     /// True when the offering loaded but none of its products match the
@@ -138,49 +161,70 @@ struct PaywallView: View {
     }
 
     private var hero: some View {
-        VStack(spacing: DesignSystem.Spacing.s) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 48))
-                .foregroundStyle(.tint)
-            Text("Unlock Pro")
-                .font(.largeTitle.weight(.bold))
-            Text("Every Pro feature. Private by default. One subscription.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        VStack(spacing: DesignSystem.Spacing.m) {
+            Image(systemName: "crown.fill")
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 84, height: 84)
+                .background(
+                    LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                )
+                .shadow(color: .orange.opacity(0.35), radius: 18, y: 8)
+                .accessibilityHidden(true)
+            VStack(spacing: DesignSystem.Spacing.xs) {
+                Text("Unlock PDF Editor Pro")
+                    .font(.title.weight(.bold))
+                    .multilineTextAlignment(.center)
+                Text("Everything you need for PDFs, in one plan.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             if let message = FreeTier.paywallMessage {
-                Text(message)
-                    .font(.footnote.weight(.medium))
+                Label(message, systemImage: "lock.fill")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tint)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, DesignSystem.Spacing.m)
                     .padding(.vertical, DesignSystem.Spacing.s)
-                    .background(Capsule().fill(.tint.opacity(0.12)))
+                    .background(Capsule().fill(Color.brand.opacity(0.12)))
             }
         }
-        .padding(.top, DesignSystem.Spacing.l)
+        .padding(.top, DesignSystem.Spacing.s)
         .onDisappear { FreeTier.lastBlocked = nil }
     }
 
     private var featureList: some View {
-        VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
-            ForEach(features, id: \.title) { feature in
-                HStack(alignment: .top, spacing: DesignSystem.Spacing.m) {
-                    Image(systemName: feature.systemImage)
-                        .font(.title3)
-                        .foregroundStyle(.tint)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
-                        Text(feature.title).font(.headline)
-                        Text(feature.subtitle).font(.subheadline).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(features.enumerated()), id: \.element.id) { index, feature in
+                HStack(spacing: DesignSystem.Spacing.m) {
+                    IconTile(systemImage: feature.systemImage, tint: feature.tint, size: 34)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(feature.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(feature.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 0)
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.green)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .accessibilityElement(children: .combine)
+                if index < features.count - 1 {
+                    Divider().padding(.leading, 62)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    /// Feature that sent the person here after its free uses ran out.
     private var blockedFeature: ProFeature? {
         trigger.flatMap(ProFeature.init(rawValue:))
     }
@@ -207,6 +251,7 @@ struct PaywallView: View {
                             rewarded.load()
                         }
                         .font(.footnote.weight(.medium))
+                        .transition(.opacity)
                     case .ready:
                         Button {
                             Haptics.impact(.light)
@@ -218,22 +263,25 @@ struct PaywallView: View {
                                 }
                                 EntitlementStore.shared.grantRewardedUse(feature)
                                 Haptics.success()
-                                rewardUnlockedMessage = "You have 1 more \(feature.singularName) today. Try it again now."
+                                rewardUnlockedMessage = feature.rewardGranted
                             }
                         } label: {
-                            Label("Watch a short ad for 1 more \(feature.singularName)", systemImage: "play.rectangle")
+                            Label(feature.rewardOffer, systemImage: "play.rectangle")
                                 .font(.footnote.weight(.medium))
                         }
+                        .transition(DesignSystem.Motion.stateTransition)
                     case .idle, .loading:
                         HStack(spacing: DesignSystem.Spacing.s) {
                             ProgressView().controlSize(.small)
                             Text("Loading ad…").font(.footnote)
                         }
                         .foregroundStyle(.secondary)
+                        .transition(.opacity)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
+            .motion(DesignSystem.Motion.content, value: rewarded.status)
             .task { rewarded.load() }
         }
     }
@@ -244,6 +292,17 @@ struct PaywallView: View {
                 tierCard(tier)
             }
         }
+        .motion(DesignSystem.Motion.content, value: offerFingerprint)
+    }
+
+    private var offerFingerprint: [String] {
+        SubscriptionTier.all.map { tier in
+            [
+                packageFor(tier)?.storeProduct.localizedPriceString ?? "",
+                trialDescription(for: tier) ?? "",
+                billingDescription(for: tier),
+            ].joined(separator: "|")
+        }
     }
 
     private func billingDescription(for tier: SubscriptionTier) -> String {
@@ -251,135 +310,190 @@ struct PaywallView: View {
               let monthly = packageFor(.monthly)?.storeProduct.price,
               let yearly = packageFor(.yearly)?.storeProduct.price,
               monthly > 0
-        else { return tier.billingDescription }
+        else { return String(localized: String.LocalizationValue(tier.billingDescription)) }
         let fullYear = monthly * 12
-        guard yearly < fullYear else { return "Billed yearly" }
+        guard yearly < fullYear else { return String(localized: "Billed yearly") }
         let fraction = NSDecimalNumber(decimal: (fullYear - yearly) / fullYear).doubleValue
         let percent = Int((fraction * 100).rounded(.down))
-        return percent > 0 ? "Save \(percent)% · Billed yearly" : "Billed yearly"
+        guard percent > 0 else { return String(localized: "Billed yearly") }
+        let saving = (Double(percent) / 100).formatted(.percent.precision(.fractionLength(0)))
+        return String(localized: "Save \(saving) · Billed yearly")
     }
 
     private func tierCard(_ tier: SubscriptionTier) -> some View {
         let isSelected = selectedTier == tier
         let package = packageFor(tier)
         let priceText = package?.storeProduct.localizedPriceString ?? tier.priceText
+        let perMonth = tier == .yearly ? package?.storeProduct.localizedPricePerMonth : nil
         let trial = trialDescription(for: tier)
         return Button {
-            selectedTier = tier
+            withMotion(DesignSystem.Motion.selection) { selectedTier = tier }
         } label: {
             HStack(spacing: DesignSystem.Spacing.m) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: DesignSystem.Spacing.s) {
-                        Text(tier.displayName).font(.headline)
+                        Text(LocalizedStringKey(tier.displayName))
+                            .font(.headline)
                         if tier.isPopular {
                             Text("MOST POPULAR")
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, DesignSystem.Spacing.s)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.green))
+                                .font(.caption2.weight(.heavy))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.brandFill))
                                 .foregroundStyle(.white)
                         }
                     }
-                    Text(billingDescription(for: tier)).font(.caption).foregroundStyle(.secondary)
+                    Text(billingDescription(for: tier))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .numericTransition()
                     if let trial {
-                        Label(trial, systemImage: "gift")
-                            .font(.caption2.weight(.semibold))
+                        Label(trial, systemImage: "gift.fill")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
+                            .transition(DesignSystem.Motion.itemTransition)
                     }
                 }
-                Spacer(minLength: DesignSystem.Spacing.m)
-                Text(priceText).font(.headline)
+                Spacer(minLength: DesignSystem.Spacing.s)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(priceText)
+                        .font(.headline)
+                        .monospacedDigit()
+                        .numericTransition()
+                    if let perMonth {
+                        Text("\(perMonth)/mo")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .numericTransition()
+                            .transition(.opacity)
+                    }
+                }
             }
             .padding(DesignSystem.Spacing.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .compatGlass(.rect(DesignSystem.Radius.medium))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignSystem.Radius.medium)
-                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(isSelected ? Color.brand.opacity(0.08) : Color(uiColor: .secondarySystemGroupedBackground))
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(isSelected ? Color.brand : Color.primary.opacity(0.06), lineWidth: isSelected ? 2 : 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .motion(DesignSystem.Motion.selection, value: isSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var cta: some View {
+    private var purchasePanel: some View {
         VStack(spacing: DesignSystem.Spacing.s) {
             Button {
                 Task { await purchase() }
             } label: {
                 Group {
                     if isPurchasing {
-                        ProgressView()
+                        ProgressView().tint(.white)
+                            .transition(DesignSystem.Motion.transition(.scale(scale: 0.6).combined(with: .opacity)))
                     } else {
-                        Text(ctaTitle)
+                        Text(LocalizedStringKey(ctaTitle))
+                            .contentTransition(.opacity)
+                            .transition(.opacity)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, DesignSystem.Spacing.s)
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(
+                    Capsule().fill(canPurchase ? AnyShapeStyle(Color.brandFill.gradient) : AnyShapeStyle(Color.gray.opacity(0.45)))
+                )
+                .contentShape(Capsule())
             }
-            .compatGlassButtonStyle(prominent: true)
-            .disabled(isPurchasing || packageFor(selectedTier) == nil)
-            Text(ctaCaption)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            .buttonStyle(.pressable)
+            .disabled(!canPurchase)
+            if !ctaCaption.isEmpty {
+                Text(ctaCaption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .numericTransition()
+                    .transition(.opacity)
+            }
             if packages.isEmpty || noMatchingProducts {
                 if loadAttempted {
-                    VStack(spacing: DesignSystem.Spacing.xs) {
-                        Text("Couldn't load subscriptions. Check your connection and try again.")
-                            .font(.caption2)
+                    HStack(spacing: DesignSystem.Spacing.xs) {
+                        Text("Couldn't load subscriptions.")
                             .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
                         Button("Retry") {
                             Task { await loadOfferings() }
                         }
-                        .font(.caption.weight(.medium))
+                        .fontWeight(.semibold)
                     }
+                    .font(.caption)
+                    .transition(.opacity)
                 } else {
                     Text("Loading subscriptions…")
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.tertiary)
+                        .transition(.opacity)
                 }
             }
+            fineprint
         }
+        .motion(DesignSystem.Motion.content, value: selectedTier)
+        .motion(DesignSystem.Motion.content, value: isPurchasing)
+        .motion(DesignSystem.Motion.content, value: loadAttempted)
+        .motion(DesignSystem.Motion.content, value: offerFingerprint)
+        .padding(.horizontal, DesignSystem.Spacing.l)
+        .padding(.top, DesignSystem.Spacing.m)
+        .padding(.bottom, DesignSystem.Spacing.xs)
+        .background(.bar)
+    }
+
+    private var canPurchase: Bool {
+        !isPurchasing && packageFor(selectedTier) != nil
     }
 
     private var fineprint: some View {
-        HStack(spacing: DesignSystem.Spacing.l) {
+        HStack(spacing: DesignSystem.Spacing.m) {
             Button("Restore Purchases") {
                 Task { await restore() }
             }
+            Text("·").foregroundStyle(.tertiary)
             Link("Terms", destination: URL(string: "https://propdfeditor.online/terms.html")!)
+            Text("·").foregroundStyle(.tertiary)
             Link("Privacy", destination: URL(string: "https://propdfeditor.online/privacy.html")!)
         }
-        .font(.footnote)
-        .padding(.top, DesignSystem.Spacing.m)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .tint(.secondary)
     }
 
-    // MARK: - Trial helpers
-
     private var ctaTitle: String {
-        trialDescription(for: selectedTier) != nil ? "Start Free Trial" : "Subscribe"
+        if trialDescription(for: selectedTier) != nil { return "Start Free Trial" }
+        return selectedTier == .lifetime ? "Buy Once, Own Forever" : "Subscribe"
     }
 
     private var ctaCaption: String {
         guard let package = packageFor(selectedTier) else { return "" }
         let price = package.storeProduct.localizedPriceString
-        if let trial = trialDescription(for: selectedTier) {
-            return "\(trial), then \(price) \(periodSuffix(selectedTier))"
-        }
-        return "\(price) \(periodSuffix(selectedTier))"
-    }
-
-    private func periodSuffix(_ tier: SubscriptionTier) -> String {
-        switch tier.id {
-        case SubscriptionTier.monthly.id: "per month"
-        case SubscriptionTier.yearly.id: "per year"
-        case SubscriptionTier.lifetime.id: "one-time"
-        default: ""
+        let trial = trialDescription(for: selectedTier)
+        switch selectedTier.id {
+        case SubscriptionTier.monthly.id:
+            if let trial { return String(localized: "\(trial), then \(price) per month. Cancel anytime.") }
+            return String(localized: "\(price) per month. Cancel anytime.")
+        case SubscriptionTier.yearly.id:
+            if let trial { return String(localized: "\(trial), then \(price) per year. Cancel anytime.") }
+            return String(localized: "\(price) per year. Cancel anytime.")
+        case SubscriptionTier.lifetime.id:
+            return String(localized: "\(price) once. No subscription.")
+        default:
+            return price
         }
     }
 
@@ -399,20 +513,14 @@ struct PaywallView: View {
         let status = eligibility[package.storeProduct.productIdentifier]
         guard status == .eligible || status == nil else { return nil }
 
-        return "\(intro.subscriptionPeriod.value)-\(periodUnitName(intro.subscriptionPeriod)) free trial"
-    }
-
-    private func periodUnitName(_ period: SubscriptionPeriod) -> String {
-        let plural = period.value != 1
-        switch period.unit {
-        case .day: return plural ? "days" : "day"
-        case .week: return plural ? "weeks" : "week"
-        case .month: return plural ? "months" : "month"
-        case .year: return plural ? "years" : "year"
+        let count = intro.subscriptionPeriod.value
+        switch intro.subscriptionPeriod.unit {
+        case .day: return String(localized: "\(count)-day free trial")
+        case .week: return String(localized: "\(count)-week free trial")
+        case .month: return String(localized: "\(count)-month free trial")
+        case .year: return String(localized: "\(count)-year free trial")
         }
     }
-
-    // MARK: - RevenueCat
 
     private func packageFor(_ tier: SubscriptionTier) -> Package? {
         packages.first { $0.storeProduct.productIdentifier == tier.id }

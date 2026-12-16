@@ -44,7 +44,13 @@ struct LibraryHomeView: View {
     private let incomingRouter = IncomingFileRouter.shared
     private let syncMonitor = ICloudSyncMonitor.shared
 
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: DesignSystem.Spacing.l)]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var chipHighlight
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 150), spacing: DesignSystem.Spacing.l)]
+    }
 
     private var viewMode: LibraryViewMode {
         LibraryViewMode(rawValue: libraryViewModeRaw) ?? .grid
@@ -65,16 +71,20 @@ struct LibraryHomeView: View {
                     }
                     .padding(.horizontal, DesignSystem.Spacing.l)
                     .padding(.top, DesignSystem.Spacing.s)
+                    .transition(DesignSystem.Motion.dropTransition)
                 }
                 filterChips
                 contentArea
+                    .motion(DesignSystem.Motion.layout, value: trimmedSearch)
             }
+            .motion(DesignSystem.Motion.layout, value: entitlements.isPro)
             // Ads only alongside real content: AdMob doesn't allow ads on
             // empty screens. Applied to the root list only, so the Reader
             // and other pushed screens never carry a banner.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !filteredDocuments.isEmpty {
                     AdBannerSlot(placement: .libraryBanner)
+                        .transition(DesignSystem.Motion.riseTransition)
                 }
             }
             // iPad / Mac: drop PDFs and images from Files, Photos, Mail.
@@ -82,7 +92,7 @@ struct LibraryHomeView: View {
                 incomingRouter.handle(urls: urls, stageSynchronously: true, folder: selectedFolder, source: .dragDrop)
                 return true
             } isTargeted: { targeted in
-                withAnimation(.snappy) { isDropTargeted = targeted }
+                withMotion(DesignSystem.Motion.snappy) { isDropTargeted = targeted }
             }
             .overlay {
                 if isDropTargeted {
@@ -115,6 +125,7 @@ struct LibraryHomeView: View {
             #endif
             .navigationTitle(navTitle)
             .searchable(text: $searchText, prompt: "Search title or contents")
+            .searchReturnKeyDismissesKeyboard()
             .task(id: searchText) {
                 let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return }
@@ -157,7 +168,9 @@ struct LibraryHomeView: View {
             ) {
                 Button("Delete", role: .destructive) {
                     if let doc = deletingDoc {
-                        DocumentStorage.delete(doc, in: modelContext)
+                        withMotion(DesignSystem.Motion.layout) {
+                            DocumentStorage.delete(doc, in: modelContext)
+                        }
                         try? modelContext.save()
                         AppAnalytics.libraryAction(.deleteDocument)
                         AnalyticsUserProperties.refreshLibrary(in: modelContext)
@@ -176,9 +189,11 @@ struct LibraryHomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        libraryViewModeRaw = viewMode == .grid
-                            ? LibraryViewMode.list.rawValue
-                            : LibraryViewMode.grid.rawValue
+                        withMotion(DesignSystem.Motion.content) {
+                            libraryViewModeRaw = viewMode == .grid
+                                ? LibraryViewMode.list.rawValue
+                                : LibraryViewMode.grid.rawValue
+                        }
                         AppAnalytics.libraryAction(.libraryViewMode, [.value: libraryViewModeRaw])
                         AppAnalytics.setUserProperty(.libraryViewMode, libraryViewModeRaw)
                     } label: {
@@ -186,6 +201,7 @@ struct LibraryHomeView: View {
                             viewMode == .grid ? "List View" : "Grid View",
                             systemImage: viewMode == .grid ? "list.bullet" : "square.grid.2x2"
                         )
+                        .contentTransition(.symbolEffect(.replace))
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -214,10 +230,12 @@ struct LibraryHomeView: View {
                             ProgressView()
                             Text(syncStatusText)
                                 .font(.footnote)
+                                .numericTransition()
                         }
                         .padding(.horizontal, DesignSystem.Spacing.l)
                         .padding(.vertical, DesignSystem.Spacing.m)
                         .compatGlass(.capsule)
+                        .transition(DesignSystem.Motion.riseTransition)
                     }
                     if isProcessingScan {
                         HStack(spacing: DesignSystem.Spacing.s) {
@@ -228,9 +246,12 @@ struct LibraryHomeView: View {
                         .padding(.horizontal, DesignSystem.Spacing.l)
                         .padding(.vertical, DesignSystem.Spacing.m)
                         .compatGlass(.capsule)
+                        .transition(DesignSystem.Motion.riseTransition)
                     }
                 }
                 .padding(.bottom, DesignSystem.Spacing.xl)
+                .motion(DesignSystem.Motion.content, value: syncMonitor.inProgressCount)
+                .motion(DesignSystem.Motion.content, value: isProcessingScan)
             }
             .alert(
                 "Couldn't add document",
@@ -341,7 +362,7 @@ struct LibraryHomeView: View {
     // MARK: - Navigation title
 
     private var navTitle: String {
-        selectedFolder?.name ?? "Library"
+        selectedFolder?.name ?? String(localized: "Library")
     }
 
     /// Cheap change signal covering everything the Recents widget renders.
@@ -358,6 +379,10 @@ struct LibraryHomeView: View {
     }
 
     // MARK: - Filtering
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private var filteredDocuments: [Document] {
         var result = documents
@@ -397,7 +422,7 @@ struct LibraryHomeView: View {
     private var folderMenu: some View {
         Menu {
             Button {
-                selectedFolder = nil
+                withMotion(DesignSystem.Motion.layout) { selectedFolder = nil }
                 AppAnalytics.libraryAction(.folders, [.option: "show_all"])
             } label: {
                 Label("All Documents", systemImage: "tray.full")
@@ -406,7 +431,7 @@ struct LibraryHomeView: View {
                 Divider()
                 ForEach(folders) { folder in
                     Button {
-                        selectedFolder = folder
+                        withMotion(DesignSystem.Motion.layout) { selectedFolder = folder }
                         AppAnalytics.libraryAction(.folders, [.option: "open"])
                     } label: {
                         HStack {
@@ -463,19 +488,29 @@ struct LibraryHomeView: View {
             HStack(spacing: DesignSystem.Spacing.s) {
                 ForEach(SmartFilter.allCases) { filter in
                     Button {
-                        activeFilter = filter
+                        guard filter != activeFilter else { return }
+                        Haptics.selection()
+                        withMotion(DesignSystem.Motion.layout) { activeFilter = filter }
                         AppAnalytics.log(.libraryFilter, [.filter: filter.rawValue])
                         if filter != .all {
                             AppAnalytics.feature(.libraryFilter, source: AnalyticsSource.library.rawValue, [.filter: filter.rawValue])
                         }
                     } label: {
                         GlassChip(
-                            title: filter.title,
+                            title: String(localized: String.LocalizationValue(filter.title)),
                             systemImage: filter.systemImage,
-                            tint: activeFilter == filter ? .accentColor : nil
+                            tint: activeFilter == filter ? .brandFill : nil,
+                            foreground: activeFilter == filter ? .white : nil
                         )
+                        .background {
+                            if activeFilter == filter {
+                                Capsule()
+                                    .fill(Color.brandFill)
+                                    .matchedGeometryEffect(id: reduceMotion ? AnyHashable(filter) : AnyHashable("activeFilter"), in: chipHighlight)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
             .padding(.horizontal, DesignSystem.Spacing.l)
@@ -489,11 +524,13 @@ struct LibraryHomeView: View {
     private var contentArea: some View {
         if documents.isEmpty {
             emptyState
+                .transition(DesignSystem.Motion.stateTransition)
         } else if filteredDocuments.isEmpty {
             if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                 // A filter or folder emptied the list, not a search: say so
                 // instead of showing `No Results for ""`.
                 filterEmptyState
+                    .transition(DesignSystem.Motion.stateTransition)
             } else {
                 ContentUnavailableView {
                     Label("No Results for \"\(searchText)\"", systemImage: "magnifyingglass")
@@ -512,11 +549,12 @@ struct LibraryHomeView: View {
                     }
                     .compatGlassButtonStyle(prominent: true)
                 }
+                .transition(DesignSystem.Motion.stateTransition)
             }
         } else {
             switch viewMode {
-            case .grid: documentGrid
-            case .list: documentList
+            case .grid: documentGrid.transition(.opacity)
+            case .list: documentList.transition(.opacity)
             }
         }
     }
@@ -532,8 +570,10 @@ struct LibraryHomeView: View {
                      : "No \(activeFilter.title.lowercased()) documents in this folder.")
             } actions: {
                 Button("Show All Documents") {
-                    selectedFolder = nil
-                    activeFilter = .all
+                    withMotion(DesignSystem.Motion.layout) {
+                        selectedFolder = nil
+                        activeFilter = .all
+                    }
                 }
                 .compatGlassButtonStyle()
             }
@@ -543,7 +583,9 @@ struct LibraryHomeView: View {
             } description: {
                 Text(activeFilter.emptyDescription)
             } actions: {
-                Button("Show All") { activeFilter = .all }
+                Button("Show All") {
+                    withMotion(DesignSystem.Motion.layout) { activeFilter = .all }
+                }
                     .compatGlassButtonStyle()
             }
         }
@@ -572,33 +614,106 @@ struct LibraryHomeView: View {
         }
     }
 
-    private var documentGrid: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: DesignSystem.Spacing.l) {
-                ForEach(filteredDocuments) { doc in
+    private var continueReadingDocuments: [Document] {
+        guard activeFilter == .all, selectedFolder == nil,
+              searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return documents
+            .filter { $0.lastOpenedAt != nil && $0.pageCount > 1 && $0.readingProgress < 1 }
+            .sorted { ($0.lastOpenedAt ?? .distantPast) > ($1.lastOpenedAt ?? .distantPast) }
+            .prefix(5)
+            .map { $0 }
+    }
+
+    private var continueReadingShelf: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DesignSystem.Spacing.m) {
+                ForEach(continueReadingDocuments) { doc in
                     NavigationLink(value: doc) {
-                        DocumentCard(document: doc)
+                        ContinueReadingCard(document: doc)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .contextMenu {
                         documentContextMenu(for: doc)
                     }
+                    .transition(DesignSystem.Motion.itemTransition)
                 }
             }
-            .padding(DesignSystem.Spacing.l)
+        }
+        .scrollClipDisabled()
+    }
+
+    private var documentCountLabel: String {
+        filteredDocuments.count.formatted()
+    }
+
+    private var documentGrid: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xl) {
+                if !continueReadingDocuments.isEmpty {
+                    VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+                        SectionHeader("Continue Reading")
+                        continueReadingShelf
+                    }
+                    .transition(DesignSystem.Motion.dropTransition)
+                    SectionHeader("All Documents") {
+                        Text(documentCountLabel)
+                            .numericTransition()
+                    }
+                    .padding(.bottom, -DesignSystem.Spacing.s)
+                    .transition(.opacity)
+                }
+                LazyVGrid(columns: columns, spacing: DesignSystem.Spacing.xl) {
+                    ForEach(filteredDocuments) { doc in
+                        NavigationLink(value: doc) {
+                            DocumentCard(document: doc)
+                        }
+                        .buttonStyle(.pressable)
+                        .contextMenu {
+                            documentContextMenu(for: doc)
+                        }
+                        .transition(DesignSystem.Motion.itemTransition)
+                    }
+                }
+            }
+            .padding(.horizontal, DesignSystem.Spacing.l)
+            .padding(.top, DesignSystem.Spacing.s)
+            .padding(.bottom, DesignSystem.Spacing.xl)
         }
     }
 
     private var documentList: some View {
         List {
-            ForEach(filteredDocuments) { doc in
-                NavigationLink(value: doc) {
-                    DocumentListRow(document: doc)
+            if !continueReadingDocuments.isEmpty {
+                Section {
+                    continueReadingShelf
+                        .listRowInsets(EdgeInsets(top: DesignSystem.Spacing.s, leading: DesignSystem.Spacing.l, bottom: DesignSystem.Spacing.s, trailing: DesignSystem.Spacing.l))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                } header: {
+                    SectionHeader("Continue Reading")
+                        .textCase(nil)
                 }
-                .contextMenu {
-                    documentContextMenu(for: doc)
+                .headerProminence(.increased)
+            }
+            Section {
+                ForEach(filteredDocuments) { doc in
+                    NavigationLink(value: doc) {
+                        DocumentListRow(document: doc)
+                    }
+                    .contextMenu {
+                        documentContextMenu(for: doc)
+                    }
+                }
+            } header: {
+                if !continueReadingDocuments.isEmpty {
+                    SectionHeader("All Documents") {
+                        Text(documentCountLabel)
+                            .numericTransition()
+                    }
+                    .textCase(nil)
                 }
             }
+            .headerProminence(.increased)
         }
         .listStyle(.plain)
     }
@@ -615,7 +730,8 @@ struct LibraryHomeView: View {
             Divider()
         }
         Button {
-            doc.isFavorite.toggle()
+            Haptics.selection()
+            withMotion(DesignSystem.Motion.selection) { doc.isFavorite.toggle() }
             AppAnalytics.libraryAction(.favorite, [.value: doc.isFavorite ? "on" : "off"])
         } label: {
             Label(
@@ -625,7 +741,7 @@ struct LibraryHomeView: View {
         }
         Menu {
             Button {
-                doc.folder = nil
+                withMotion(DesignSystem.Motion.layout) { doc.folder = nil }
                 AppAnalytics.libraryAction(.moveToFolder, [.option: "none"])
             } label: {
                 HStack {
@@ -636,7 +752,7 @@ struct LibraryHomeView: View {
             if !folders.isEmpty { Divider() }
             ForEach(folders) { folder in
                 Button {
-                    doc.folder = folder
+                    withMotion(DesignSystem.Motion.layout) { doc.folder = folder }
                     AppAnalytics.libraryAction(.moveToFolder, [.option: "folder"])
                 } label: {
                     HStack {
@@ -711,7 +827,7 @@ struct LibraryHomeView: View {
         } else {
             tags.append(tag)
         }
-        doc.tags = tags
+        withMotion(DesignSystem.Motion.selection) { doc.tags = tags }
         AppAnalytics.libraryAction(.tags, [.option: "toggle"])
     }
 
@@ -738,6 +854,7 @@ struct LibraryHomeView: View {
                         scanned.folder = folder
                     }
                     ScanAnalytics.completed(pages: images.count, source: source, startedAt: started, context: modelContext)
+                    incomingRouter.openDocument(scanned.id, source: source)
                     ReviewPrompt.requestIfNeeded(using: requestReview)
                 } catch {
                     ScanAnalytics.failed(error, source: source)
@@ -808,47 +925,58 @@ private struct DocumentCard: View {
     let document: Document
 
     var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: DesignSystem.Spacing.s) {
-                DocumentThumbnailView(
-                    documentID: document.id,
-                    documentURL: document.fileURL,
-                    thumbnailData: document.thumbnailData,
-                    placeholderIconSize: 32
-                )
+        VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+            Color.clear
                 .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                .overlay(alignment: .topTrailing) {
-                    if document.isFavorite {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                            .padding(DesignSystem.Spacing.xs)
+                .overlay {
+                    DocumentThumbnailView(
+                        documentID: document.id,
+                        documentURL: document.fileURL,
+                        thumbnailData: document.thumbnailData,
+                        placeholderIconSize: 32,
+                        fillsFrame: true
+                    )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.medium - 4, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignSystem.Radius.medium - 4, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.10), radius: 10, x: 0, y: 5)
+                .overlay(alignment: .topLeading) {
+                    if document.isUnread {
+                        NewBadge()
+                            .padding(DesignSystem.Spacing.s)
+                            .transition(DesignSystem.Motion.itemTransition)
                     }
                 }
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .bottom, spacing: DesignSystem.Spacing.xs) {
+                        if let tags = document.tags, !tags.isEmpty {
+                            TagRow(tags: tags, limit: 1)
+                        }
+                        Spacer(minLength: 0)
+                        DocumentStatusIcons(document: document)
+                    }
+                    .padding(DesignSystem.Spacing.s)
+                }
+            VStack(alignment: .leading, spacing: 2) {
                 Text(document.title)
-                    .font(.headline)
-                    .lineLimit(2)
-                if let tags = document.tags, !tags.isEmpty {
-                    TagRow(tags: tags, limit: 3)
-                }
-                HStack(spacing: DesignSystem.Spacing.xs) {
-                    Text(document.pageCountLabel)
-                    if document.ocrText != nil {
-                        Text("·")
-                        Image(systemName: "text.viewfinder")
-                    }
-                    if document.isSigned {
-                        Text("·")
-                        Image(systemName: "signature")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                Text(document.metadataLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .padding(.horizontal, 2)
         }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
-
-// MARK: - DocumentListRow
 
 private struct DocumentListRow: View {
     let document: Document
@@ -859,40 +987,86 @@ private struct DocumentListRow: View {
                 documentID: document.id,
                 documentURL: document.fileURL,
                 thumbnailData: document.thumbnailData,
-                placeholderIconSize: 16
+                placeholderIconSize: 16,
+                fillsFrame: true
             )
-            .frame(width: 44, height: 56)
-            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
+            .frame(width: 48, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: DesignSystem.Spacing.xs) {
+                    if document.isUnread {
+                        Circle()
+                            .fill(.tint)
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel("New")
+                    }
                     Text(document.title)
-                        .font(.headline)
+                        .font(.body.weight(.semibold))
                         .lineLimit(1)
-                    if document.isFavorite {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                            .font(.caption)
-                    }
                 }
-                HStack(spacing: DesignSystem.Spacing.xs) {
-                    Text(document.pageCountLabel)
-                    if document.ocrText != nil {
-                        Text("·")
-                        Image(systemName: "text.viewfinder")
-                    }
-                    if document.isSigned {
-                        Text("·")
-                        Image(systemName: "signature")
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Text(document.metadataLabel)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 if let tags = document.tags, !tags.isEmpty {
-                    TagRow(tags: tags, limit: 4)
+                    TagRow(tags: tags, limit: 3)
+                        .padding(.top, 2)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
+            DocumentStatusIcons(document: document, onMaterial: false)
         }
         .padding(.vertical, DesignSystem.Spacing.xs)
+    }
+}
+
+private struct DocumentStatusIcons: View {
+    let document: Document
+    var onMaterial: Bool = true
+
+    var body: some View {
+        HStack(spacing: DesignSystem.Spacing.xs) {
+            if document.isSigned {
+                icon("checkmark.seal.fill", tint: .green, label: "Signed")
+                    .transition(DesignSystem.Motion.transition(.scale(scale: 0.4).combined(with: .opacity)))
+            }
+            if document.isFavorite {
+                icon("star.fill", tint: .yellow, label: "Favorite")
+                    .transition(DesignSystem.Motion.transition(.scale(scale: 0.4).combined(with: .opacity)))
+            }
+        }
+        .motion(DesignSystem.Motion.bouncy, value: document.isFavorite)
+    }
+
+    @ViewBuilder
+    private func icon(_ systemImage: String, tint: Color, label: LocalizedStringKey) -> some View {
+        let image = Image(systemName: systemImage)
+            .font(.caption.weight(.bold))
+            .foregroundStyle(tint)
+            .accessibilityLabel(label)
+        if onMaterial {
+            image
+                .frame(width: 24, height: 24)
+                .background(.regularMaterial, in: Circle())
+        } else {
+            image
+        }
+    }
+}
+
+private struct NewBadge: View {
+    var body: some View {
+        Text("New")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.brandFill, in: Capsule())
     }
 }
 
@@ -903,18 +1077,77 @@ private struct TagRow: View {
     var body: some View {
         HStack(spacing: 4) {
             ForEach(tags.prefix(limit)) { tag in
-                Text(tag.name)
-                    .font(.caption2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(.tint.opacity(0.18)))
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(DesignSystem.Palette.color(named: tag.colorHex))
+                        .frame(width: 6, height: 6)
+                    Text(tag.name)
+                        .lineLimit(1)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.regularMaterial, in: Capsule())
             }
             if tags.count > limit {
                 Text("+\(tags.count - limit)")
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: Capsule())
             }
         }
+    }
+}
+
+private struct ContinueReadingCard: View {
+    let document: Document
+
+    var body: some View {
+        HStack(spacing: DesignSystem.Spacing.m) {
+            DocumentThumbnailView(
+                documentID: document.id,
+                documentURL: document.fileURL,
+                thumbnailData: document.thumbnailData,
+                placeholderIconSize: 16,
+                fillsFrame: true
+            )
+            .frame(width: 52, height: 68)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
+                Text(document.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Text("Page \(document.currentPageNumber) of \(max(document.pageCount, 1))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ReadingProgressBar(progress: document.readingProgress)
+                    .padding(.top, 2)
+            }
+            Image(systemName: "play.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+        }
+        .padding(DesignSystem.Spacing.m)
+        .containerRelativeFrame(.horizontal) { length, _ in
+            min(length * 0.82, 360)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens where you left off")
     }
 }
 

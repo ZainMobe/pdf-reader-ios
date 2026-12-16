@@ -33,27 +33,32 @@ struct LibrarySearchView: View {
                     switch ask.status {
                     case .idle:
                         idleContent
+                            .transition(DesignSystem.Motion.stateTransition)
                     case .indexing:
                         HStack(spacing: DesignSystem.Spacing.s) {
                             ProgressView()
                             Text("Indexing your library…").foregroundStyle(.secondary)
                         }
+                        .transition(.opacity)
                     case .searching:
                         HStack(spacing: DesignSystem.Spacing.s) {
                             ProgressView()
                             Text("Searching \(documentsWithTextCount) documents…").foregroundStyle(.secondary)
                         }
+                        .transition(.opacity)
                     case .answering, .done, .failed:
                         resultsContent
+                            .transition(DesignSystem.Motion.stateTransition)
                     }
                 }
                 .padding(DesignSystem.Spacing.l)
+                .motion(DesignSystem.Motion.content, value: statusPhase)
+                .motion(DesignSystem.Motion.layout, value: ask.sources.map(\.id))
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Ask your Library")
-            .navigationBarTitleDisplayMode(.inline)
+            .aiNavigationTitle(Text("Ask your Library"))
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
             }
@@ -76,6 +81,15 @@ struct LibrarySearchView: View {
             }
         }
         .trackScreen(.aiLibraryAsk)
+    }
+
+    private var statusPhase: Int {
+        switch ask.status {
+        case .idle: 0
+        case .indexing: 1
+        case .searching: 2
+        case .answering, .done, .failed: 3
+        }
     }
 
     private var documentsWithTextCount: Int {
@@ -106,6 +120,11 @@ struct LibrarySearchView: View {
                 .focused($fieldFocused)
                 .submitLabel(.search)
                 .onSubmit { submit() }
+                .onChange(of: query) { _, newValue in
+                    guard newValue.contains("\n") else { return }
+                    query = newValue.replacingOccurrences(of: "\n", with: "")
+                    submit()
+                }
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -114,16 +133,21 @@ struct LibrarySearchView: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .transition(DesignSystem.Motion.transition(.scale(scale: 0.5).combined(with: .opacity)))
             }
             if ask.isAnswerStreaming {
                 Button { ask.cancel() } label: { Image(systemName: "stop.circle.fill") }
                     .buttonStyle(.plain)
+                    .transition(DesignSystem.Motion.transition(.scale(scale: 0.5).combined(with: .opacity)))
             } else {
                 Button { submit() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                     .buttonStyle(.plain)
                     .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .transition(DesignSystem.Motion.transition(.scale(scale: 0.5).combined(with: .opacity)))
             }
         }
+        .motion(DesignSystem.Motion.bouncy, value: query.isEmpty)
+        .motion(DesignSystem.Motion.bouncy, value: ask.isAnswerStreaming)
         .padding(.horizontal, DesignSystem.Spacing.m)
         .padding(.vertical, DesignSystem.Spacing.s)
         .compatGlass(.rect(DesignSystem.Radius.medium))
@@ -178,7 +202,7 @@ struct LibrarySearchView: View {
                         .padding(DesignSystem.Spacing.m)
                         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
         }
@@ -194,8 +218,12 @@ struct LibrarySearchView: View {
                     HStack {
                         Label("Answer", systemImage: "sparkles")
                             .font(.subheadline.weight(.semibold))
-                        if ask.isAnswerStreaming { ProgressView().controlSize(.mini) }
+                        if ask.isAnswerStreaming {
+                            ProgressView().controlSize(.mini)
+                                .transition(.opacity)
+                        }
                     }
+                    .motion(DesignSystem.Motion.content, value: ask.isAnswerStreaming)
                     if case .failed(let message) = ask.status, ask.answer.isEmpty {
                         Text(message).foregroundStyle(.secondary)
                     } else {
@@ -207,6 +235,7 @@ struct LibrarySearchView: View {
                 }
                 .padding(DesignSystem.Spacing.l)
                 .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous))
+                .transition(DesignSystem.Motion.stateTransition)
             }
 
             VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
@@ -218,7 +247,8 @@ struct LibrarySearchView: View {
                     } label: {
                         sourceCard(source)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
+                    .transition(DesignSystem.Motion.itemTransition)
                 }
             }
         }
@@ -239,10 +269,13 @@ struct LibrarySearchView: View {
                     Spacer()
                     if openingSource == source.id {
                         ProgressView().controlSize(.mini)
+                            .transition(.opacity)
                     } else {
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            .transition(.opacity)
                     }
                 }
+                .motion(DesignSystem.Motion.snappy, value: openingSource == source.id)
                 Text(highlighted(source.passage, terms: LibrarySearchIndex.tokenize(ask.lastQuery)))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -274,9 +307,9 @@ struct LibrarySearchView: View {
     // MARK: - Actions
 
     private func submit() {
+        fieldFocused = false
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        fieldFocused = false
         Haptics.impact(.light)
         ask.ask(q)
     }
@@ -334,7 +367,7 @@ private struct CitedText: View {
             chip.link = URL(string: "cite://\(number)")
             chip.font = .caption.weight(.bold)
             chip.foregroundColor = .white
-            chip.backgroundColor = .accentColor
+            chip.backgroundColor = Color.brandFill
             result += chip
             last = match.range.location + match.range.length
         }

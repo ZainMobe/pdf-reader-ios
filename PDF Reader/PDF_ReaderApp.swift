@@ -10,12 +10,16 @@ struct PDFAIApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        SearchReturnKey.keepSearchKeyEnabled()
         #if DEBUG
         if ScreenshotDemo.isActive {
             ScreenshotDemo.prepareEnvironment()
             let demoSchema = Schema([Document.self, Folder.self, Tag.self, SignatureAsset.self, Bookmark.self])
             modelContainer = ScreenshotDemo.makeContainer(schema: demoSchema)
             bootError = modelContainer == nil ? "Couldn't build the demo library." : nil
+            if ScreenshotDemo.slot == 11 {
+                Self.configureRevenueCat()
+            }
             return
         }
         #endif
@@ -68,6 +72,8 @@ struct PDFAIApp: App {
         WindowGroup {
             if let modelContainer {
                 RootView()
+                    .tint(.brand)
+                    .observesHinge()
                     .modelContainer(modelContainer)
                     .onOpenURL { url in
                         // Dropbox OAuth callbacks use the db-<key> scheme.
@@ -111,6 +117,8 @@ struct PDFAIApp: App {
         WindowGroup("Document", for: UUID.self) { $documentID in
             if let modelContainer {
                 DocumentWindowView(documentID: documentID)
+                    .tint(.brand)
+                    .observesHinge()
                     .modelContainer(modelContainer)
             } else {
                 BootErrorView(message: bootError ?? "Couldn't open the document database.")

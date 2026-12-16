@@ -85,6 +85,7 @@ struct ProtectPDFView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isWorking)
             .confirmationDialog(
                 "Delete the unprotected original?",
                 isPresented: $showingReplaceConfirm,
@@ -127,9 +128,10 @@ struct ProtectPDFView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     Button {
-                        showPassword.toggle()
+                        withMotion(DesignSystem.Motion.snappy) { showPassword.toggle() }
                     } label: {
                         Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
@@ -167,7 +169,7 @@ struct ProtectPDFView: View {
                 Toggle("Allow printing", isOn: $allowPrinting)
                 Toggle("Allow copying text and images", isOn: $allowCopying)
                 Toggle("Allow editing and annotating", isOn: $allowEditing)
-                Toggle("Separate owner password", isOn: $useSeparateOwnerPassword.animation())
+                Toggle("Separate owner password", isOn: $useSeparateOwnerPassword.animation(DesignSystem.Motion.adaptive(DesignSystem.Motion.content)))
                 if useSeparateOwnerPassword {
                     SecureField("Owner password", text: $ownerPassword)
                         .textContentType(.newPassword)

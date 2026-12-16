@@ -789,6 +789,34 @@ enum TranslationLanguage: String, CaseIterable, Identifiable {
         }
     }
 
+    var localeCode: String {
+        switch self {
+        case .spanish: "es"
+        case .french: "fr"
+        case .german: "de"
+        case .italian: "it"
+        case .portuguese: "pt"
+        case .chinese: "zh-Hans"
+        case .japanese: "ja"
+        case .korean: "ko"
+        case .hindi: "hi"
+        case .arabic: "ar"
+        case .russian: "ru"
+        case .urdu: "ur"
+        case .bengali: "bn"
+        case .turkish: "tr"
+        case .indonesian: "id"
+        }
+    }
+
+    var localizedName: String {
+        Locale.current.localizedString(forIdentifier: localeCode)?.localizedCapitalized ?? displayName
+    }
+
+    var nativeName: String {
+        Locale(identifier: localeCode).localizedString(forIdentifier: localeCode)?.localizedCapitalized ?? displayName
+    }
+
     var flag: String {
         switch self {
         case .spanish: "🇪🇸"

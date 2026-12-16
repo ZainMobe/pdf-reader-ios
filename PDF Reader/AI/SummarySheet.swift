@@ -5,45 +5,34 @@ import UIKit
 struct SummarySheet: View {
     let document: Document
     @State private var summarizer = DocumentSummarizer()
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.aiPanelClose) private var panelClose
+
+    private func dismiss() {
+        if let panelClose { panelClose() } else { systemDismiss() }
+    }
 
     var body: some View {
-        NavigationStack {
+        AISheetScaffold(title: Text("AI Summary"), onDone: { dismiss() }) {
             ScrollView {
-                content
-                    .padding(DesignSystem.Spacing.l)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .navigationTitle("AI Summary")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    AIBackendChip()
+                VStack(alignment: .leading, spacing: DesignSystem.Spacing.l) {
+                    AIDocumentContext(document: document, caption: "Summary")
+                    Divider()
+                    content
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    // Once the summary is final, let the user take it with them.
-                    if case .done(let text) = summarizer.state, !text.isEmpty {
-                        Menu {
-                            Button {
-                                UIPasteboard.general.string = text
-                                AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.summarize.rawValue, .action: "copy"])
-                                Haptics.success()
-                            } label: {
-                                Label("Copy Summary", systemImage: "doc.on.doc")
-                            }
-                            ShareLink(item: text, subject: Text("Summary of \(document.title)")) {
-                                Label("Share…", systemImage: "square.and.arrow.up")
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                        }
-                        .accessibilityLabel("Copy or share summary")
+                .padding(DesignSystem.Spacing.l)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if case .done(let text) = summarizer.state, !text.isEmpty {
+                    AIResultActionBar(text: text, shareSubject: String(localized: "Summary of \(document.title)")) {
+                        AppAnalytics.log(.aiResultAction, [.aiAction: AnalyticsAIAction.summarize.rawValue, .action: "copy"])
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    .background(.bar)
+                    .transition(DesignSystem.Motion.riseTransition)
                 }
             }
+            .motion(DesignSystem.Motion.content, value: phase)
             .task {
                 summarizer.summarize(document)
             }
@@ -54,22 +43,32 @@ struct SummarySheet: View {
         .trackScreen(.aiSummary)
     }
 
+    private var phase: Int {
+        switch summarizer.state {
+        case .idle, .loading: 0
+        case .streaming: 1
+        case .done: 2
+        case .failed: 3
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         switch summarizer.state {
         case .idle, .loading:
-            ProgressView("Reading document…")
-                .frame(maxWidth: .infinity)
-                .padding(.top, DesignSystem.Spacing.xxl)
+            AIThinkingView(title: "Reading document…")
         case .streaming(let text), .done(let text):
-            // Rendered, not raw: the model answers in Markdown.
-            MarkdownText(text: text)
+            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xl) {
+                MarkdownText(text: text)
+                if phase == 2 {
+                    AIDisclaimer()
+                }
+            }
+            .transition(DesignSystem.Motion.stateTransition)
         case .failed(let message):
-            ContentUnavailableView(
-                "Couldn't summarize",
-                systemImage: "exclamationmark.triangle",
-                description: Text(message)
-            )
+            AIFailureView(title: "Couldn't summarize", message: message) {
+                summarizer.summarize(document)
+            }
         }
     }
 }

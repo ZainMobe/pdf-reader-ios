@@ -36,7 +36,7 @@ struct OnboardingHeroPage: View {
 
             VStack(spacing: DesignSystem.Spacing.s) {
                 AnimatedWords(
-                    text: "Welcome to PDF Reader",
+                    text: "Welcome to PDF Editor",
                     font: .system(size: 34, weight: .bold, design: .rounded),
                     color: .white,
                     nonce: nonce
@@ -60,7 +60,7 @@ struct OnboardingHeroPage: View {
 
     private func restart() {
         appeared = false
-        withAnimation(.spring(response: 0.7, dampingFraction: 0.7).delay(0.05)) {
+        withMotion(.spring(response: 0.7, dampingFraction: 0.7).delay(0.05)) {
             appeared = true
         }
     }
@@ -146,7 +146,7 @@ struct OnboardingAIPage: View {
                 .background(Circle().fill(Color.purple))
                 .symbolEffect(.variableColor.iterative, options: .repeating)
             VStack(alignment: .leading, spacing: 4) {
-                Text("PDF Reader AI")
+                Text("PDF Editor AI")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
                 Text(typedText + (typedText.count < fullText.count ? "▍" : ""))
@@ -166,10 +166,10 @@ struct OnboardingAIPage: View {
         pageVisible = false
         bubbleVisible = false
 
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
+        withMotion(.spring(response: 0.6, dampingFraction: 0.8)) {
             pageVisible = true
         }
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.75).delay(0.25)) {
+        withMotion(.spring(response: 0.6, dampingFraction: 0.75).delay(0.25)) {
             bubbleVisible = true
         }
 
@@ -280,10 +280,10 @@ struct OnboardingSignPage: View {
         progress = 0
         pageVisible = false
 
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.8)) {
+        withMotion(.spring(response: 0.55, dampingFraction: 0.8)) {
             pageVisible = true
         }
-        withAnimation(.easeInOut(duration: 1.8).delay(0.4)) {
+        withMotion(.easeInOut(duration: 1.8).delay(0.4)) {
             progress = 1
         }
     }
@@ -338,6 +338,7 @@ struct OnboardingPrivacyPage: View {
     let nonce: Int
     @State private var appeared = false
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: DesignSystem.Spacing.xl) {
@@ -351,7 +352,7 @@ struct OnboardingPrivacyPage: View {
                         .scaleEffect(pulse ? 1.05 : 0.95)
                         .opacity(pulse ? 0.0 : 0.5)
                         .animation(
-                            .easeOut(duration: 2.2)
+                            reduceMotion ? nil : .easeOut(duration: 2.2)
                             .repeatForever(autoreverses: false)
                             .delay(Double(i) * 0.6),
                             value: pulse
@@ -407,7 +408,7 @@ struct OnboardingPrivacyPage: View {
     private func runSequence() {
         appeared = false
         pulse = false
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.7)) {
+        withMotion(.spring(response: 0.6, dampingFraction: 0.7)) {
             appeared = true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -468,7 +469,7 @@ struct OnboardingFinalPage: View {
 
     private func runSequence() {
         appeared = false
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.7)) {
+        withMotion(.spring(response: 0.6, dampingFraction: 0.7)) {
             appeared = true
         }
     }
@@ -477,9 +478,10 @@ struct OnboardingFinalPage: View {
 /// A single twinkling sparkle that orbits around the central icon.
 private struct SparkleParticle: View {
     let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let phase = t + Double(index) * 0.7
             let radius: Double = 120 + sin(phase * 0.7) * 18
@@ -529,7 +531,7 @@ struct AnimatedWords: View {
     private func run() {
         shown = 0
         for i in words.indices {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.75).delay(Double(i) * 0.08 + 0.1)) {
+            withMotion(.spring(response: 0.5, dampingFraction: 0.75).delay(Double(i) * 0.08 + 0.1)) {
                 shown = i + 1
             }
         }

@@ -27,6 +27,7 @@ struct FolderManagerView: View {
                             Image(systemName: "plus.circle.fill")
                                 .font(.title2)
                                 .foregroundStyle(canCreate ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                                .scaleEffect(canCreate ? 1 : 0.9)
                         }
                         .buttonStyle(.plain)
                         .disabled(!canCreate)
@@ -35,6 +36,7 @@ struct FolderManagerView: View {
                         Label("A folder with this name already exists", systemImage: "exclamationmark.circle")
                             .font(.caption)
                             .foregroundStyle(.red)
+                            .transition(.opacity)
                     }
                 }
 
@@ -60,6 +62,7 @@ struct FolderManagerView: View {
                                     Text("\((folder.documents ?? []).count)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .numericTransition()
                                 }
                             }
                             .buttonStyle(.plain)
@@ -74,6 +77,8 @@ struct FolderManagerView: View {
                     }
                 }
             }
+            .motion(DesignSystem.Motion.snappy, value: canCreate)
+            .motion(DesignSystem.Motion.snappy, value: nameTaken(newName, excluding: nil))
             .navigationTitle("Manage Folders")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog(
@@ -87,8 +92,10 @@ struct FolderManagerView: View {
                 Button("Delete Folder", role: .destructive) {
                     if let folder = deletingFolder {
                         // Documents keep their files; they just leave the folder.
-                        for document in folder.documents ?? [] { document.folder = nil }
-                        modelContext.delete(folder)
+                        withMotion(DesignSystem.Motion.layout) {
+                            for document in folder.documents ?? [] { document.folder = nil }
+                            modelContext.delete(folder)
+                        }
                         AppAnalytics.libraryAction(.folders, [.option: "delete"])
                     }
                     deletingFolder = nil
@@ -120,7 +127,7 @@ struct FolderManagerView: View {
                 Button("Save") {
                     let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if let folder = renamingFolder, !trimmed.isEmpty, !nameTaken(trimmed, excluding: folder) {
-                        folder.name = trimmed
+                        withMotion(DesignSystem.Motion.snappy) { folder.name = trimmed }
                         AppAnalytics.libraryAction(.folders, [.option: "rename"])
                     }
                     renamingFolder = nil
@@ -160,9 +167,11 @@ struct FolderManagerView: View {
     private func createFolder() {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !nameTaken(trimmed, excluding: nil) else { return }
-        let folder = Folder(name: trimmed)
-        modelContext.insert(folder)
+        withMotion(DesignSystem.Motion.layout) {
+            let folder = Folder(name: trimmed)
+            modelContext.insert(folder)
+            newName = ""
+        }
         AppAnalytics.libraryAction(.folders, [.option: "create"])
-        newName = ""
     }
 }

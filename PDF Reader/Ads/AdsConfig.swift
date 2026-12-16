@@ -30,6 +30,8 @@ enum AdPlacement: String, CaseIterable {
 /// (Release) and `Config_Staging.xcconfig` (Debug, Google's test IDs).
 enum AdsConfig {
     /// Google's public sample publisher. Its IDs only ever serve test ads.
+    static let adsTurnedOn = false
+
     static let samplePublisher = "ca-app-pub-3940256099942544"
 
     static let appID: String = value(for: "GADApplicationIdentifier")
@@ -43,6 +45,7 @@ enum AdsConfig {
     /// units don't belong to the app's publisher, or a Release build still
     /// holds Google's sample IDs.
     static let isEnabled: Bool = {
+        guard adsTurnedOn else { return false }
         let log = Logger(subsystem: "com.wappltd.PDF-Reader", category: "Ads")
         let units = AdPlacement.allCases.map(unitID)
         func matches(_ value: String, _ pattern: String) -> Bool {

@@ -7,8 +7,15 @@ import PDFKit
 /// the library on confirm.
 struct TranslateSheet: View {
     let document: Document
+    var linkedPage: Binding<Int>? = nil
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.aiPanelClose) private var panelClose
+
+    private func dismiss() {
+        if let panelClose { panelClose() } else { systemDismiss() }
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var translator = DocumentTranslator()
     /// The language used last time, offered as the default next time.
     @AppStorage("ai.translate.lastLanguage") private var lastLanguageRaw = ""
@@ -31,21 +38,21 @@ struct TranslateSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AISheetScaffold(title: Text("Translate"), onDone: doneTapped) {
             ZStack {
                 backgroundGradient
                 VStack(spacing: 0) {
                     if hasStarted {
                         languageBar
+                            .transition(DesignSystem.Motion.dropTransition)
                         content
                     } else {
                         languageChooser
+                            .transition(.opacity)
                     }
                 }
+                .motion(DesignSystem.Motion.content, value: phase)
             }
-            .navigationTitle("Translate")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent }
             .onAppear {
                 guard !didRestoreLanguage else { return }
                 didRestoreLanguage = true
@@ -79,31 +86,23 @@ struct TranslateSheet: View {
                 Button("Stop and Choose Language", role: .destructive) { returnToLanguageChooser() }
                 Button("Keep Working", role: .cancel) {}
             } message: {
-                Text("The current \(selectedLanguage.displayName) translation will be discarded.")
+                Text("The current \(selectedLanguage.localizedName) translation will be discarded.")
             }
         }
         .trackScreen(.aiTranslate)
     }
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            AIBackendChip()
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button("Done") {
-                if hasUnsavedWork {
-                    showingDiscardConfirm = true
-                } else {
-                    dismiss()
-                }
-            }
+    private func doneTapped() {
+        if hasUnsavedWork {
+            showingDiscardConfirm = true
+        } else {
+            dismiss()
         }
     }
 
     private var backgroundGradient: some View {
         LinearGradient(
-            colors: [Color.accentColor.opacity(0.12), .clear],
+            colors: [Color.brand.opacity(0.12), .clear],
             startPoint: .top,
             endPoint: .center
         )
@@ -122,17 +121,24 @@ struct TranslateSheet: View {
                     ForEach(TranslationLanguage.allCases) { language in
                         Button {
                             Haptics.selection()
-                            selectedLanguage = language
+                            withMotion(DesignSystem.Motion.selection) { selectedLanguage = language }
                         } label: {
                             HStack(spacing: DesignSystem.Spacing.m) {
-                                Text(language.flag)
-                                Text(language.displayName)
-                                    .foregroundStyle(.primary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(language.localizedName)
+                                        .foregroundStyle(.primary)
+                                    if language.nativeName != language.localizedName {
+                                        Text(language.nativeName)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                                 Spacer()
                                 if language == selectedLanguage {
                                     Image(systemName: "checkmark")
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.tint)
+                                        .transition(DesignSystem.Motion.transition(.scale(scale: 0.5).combined(with: .opacity)))
                                 }
                             }
                             .contentShape(Rectangle())
@@ -151,8 +157,9 @@ struct TranslateSheet: View {
             Button {
                 startTranslation()
             } label: {
-                Label("Translate to \(selectedLanguage.displayName)", systemImage: "character.bubble")
+                Label("Translate to \(selectedLanguage.localizedName)", systemImage: "character.bubble")
                     .font(.headline)
+                    .contentTransition(.opacity)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, DesignSystem.Spacing.s)
             }
@@ -170,7 +177,7 @@ struct TranslateSheet: View {
             Text("Translating to")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Text("\(selectedLanguage.flag) \(selectedLanguage.displayName)")
+            Text(selectedLanguage.localizedName)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
             Spacer()
@@ -183,6 +190,7 @@ struct TranslateSheet: View {
                     }
                 }
                 .font(.subheadline)
+                .transition(.opacity)
             }
         }
         .padding(.horizontal, DesignSystem.Spacing.l)
@@ -192,13 +200,39 @@ struct TranslateSheet: View {
     private func startTranslation() {
         Haptics.impact(.light)
         lastLanguageRaw = selectedLanguage.rawValue
-        hasStarted = true
+        withMotion(DesignSystem.Motion.content) { hasStarted = true }
         translator.translate(document, to: selectedLanguage)
     }
 
     private func returnToLanguageChooser() {
         translator.cancel()
-        hasStarted = false
+        withMotion(DesignSystem.Motion.content) { hasStarted = false }
+    }
+
+    private var phase: Int {
+        guard hasStarted else { return -1 }
+        guard savedDocumentTitle == nil else { return 6 }
+        switch translator.state {
+        case .idle: return 0
+        case .extracting: return 1
+        case .translating: return 2
+        case .rendering: return 3
+        case .ready: return 4
+        case .failed: return 5
+        }
+    }
+
+    private var progressInfo: (title: LocalizedStringKey, subtitle: LocalizedStringKey?, progress: Double?) {
+        switch translator.state {
+        case .extracting:
+            ("Reading the original PDF…", "Detecting text regions to translate", nil)
+        case .translating(let progress, let currentPage, let totalPages):
+            ("Translating to \(selectedLanguage.localizedName)", "Page \(currentPage) of \(totalPages)", progress)
+        case .rendering:
+            ("Building translated PDF…", "Preserving original layout", nil)
+        case .idle, .ready, .failed:
+            ("Preparing translation…", nil, nil)
+        }
     }
 
     // MARK: - Content area
@@ -207,50 +241,33 @@ struct TranslateSheet: View {
     private var content: some View {
         if let savedTitle = savedDocumentTitle {
             savedView(title: savedTitle)
+                .transition(DesignSystem.Motion.stateTransition)
         } else {
             switch translator.state {
-            case .idle:
-                progressBlock(
-                    title: "Preparing translation…",
-                    subtitle: nil,
-                    progress: nil
-                )
-            case .extracting:
-                progressBlock(
-                    title: "Reading the original PDF…",
-                    subtitle: "Detecting text regions to translate",
-                    progress: nil
-                )
-            case .translating(let progress, let currentPage, let totalPages):
-                progressBlock(
-                    title: "Translating to \(selectedLanguage.displayName)",
-                    subtitle: "Page \(currentPage) of \(totalPages)",
-                    progress: progress
-                )
-            case .rendering:
-                progressBlock(
-                    title: "Building translated PDF…",
-                    subtitle: "Preserving original layout",
-                    progress: nil
-                )
             case .ready(let url, let pageCount):
                 readyView(url: url, pageCount: pageCount)
+                    .transition(DesignSystem.Motion.stateTransition)
             case .failed(let message):
                 failureView(message: message)
+                    .transition(DesignSystem.Motion.stateTransition)
+            case .idle, .extracting, .translating, .rendering:
+                let info = progressInfo
+                progressBlock(title: info.title, subtitle: info.subtitle, progress: info.progress)
+                    .transition(.opacity)
             }
         }
     }
 
     // MARK: - States
 
-    private func progressBlock(title: String, subtitle: String?, progress: Double?) -> some View {
+    private func progressBlock(title: LocalizedStringKey, subtitle: LocalizedStringKey?, progress: Double?) -> some View {
         VStack(spacing: DesignSystem.Spacing.l) {
             VStack(spacing: DesignSystem.Spacing.m) {
                 ZStack {
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [Color.accentColor.opacity(0.4), Color.accentColor.opacity(0.05)],
+                                colors: [Color.brand.opacity(0.4), Color.brand.opacity(0.05)],
                                 center: .center,
                                 startRadius: 4,
                                 endRadius: 48
@@ -260,29 +277,37 @@ struct TranslateSheet: View {
                     Image(systemName: "character.bubble")
                         .font(.system(size: 36, weight: .semibold))
                         .foregroundStyle(.tint)
-                        .symbolEffect(.pulse, options: .repeat(.continuous))
+                        .symbolEffect(.pulse, options: .repeat(.continuous), isActive: !reduceMotion)
                 }
                 Text(title)
                     .font(.headline)
                     .multilineTextAlignment(.center)
+                    .contentTransition(.opacity)
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                        .numericTransition()
+                        .transition(.opacity)
                 }
                 if let progress {
                     ProgressView(value: progress)
-                        .tint(.accentColor)
+                        .tint(.brand)
                         .frame(maxWidth: 260)
+                        .transition(.opacity)
                     Text("\(Int(progress * 100))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .numericTransition()
+                        .transition(.opacity)
                 } else {
                     ProgressView()
                         .controlSize(.small)
+                        .transition(.opacity)
                 }
             }
+            .motion(DesignSystem.Motion.content, value: progress)
             .padding(.top, DesignSystem.Spacing.xl)
 
             fidelityHint
@@ -313,7 +338,7 @@ struct TranslateSheet: View {
             metadataPill(pageCount: pageCount)
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.top, DesignSystem.Spacing.s)
-            TranslatedPreview(url: url)
+            TranslatedPreview(url: url, linkedPage: linkedPage)
                 .clipShape(RoundedRectangle(cornerRadius: DesignSystem.Radius.medium))
                 .padding(.horizontal, DesignSystem.Spacing.l)
                 .padding(.top, DesignSystem.Spacing.s)
@@ -426,13 +451,16 @@ struct TranslateSheet: View {
             in: modelContext
         ) else { return }
         Haptics.success()
-        savedDocumentTitle = saved.title
+        withMotion(DesignSystem.Motion.content) { savedDocumentTitle = saved.title }
     }
 }
 
 /// Lightweight PDFKit preview used in the review step. Read-only, non-editable.
 private struct TranslatedPreview: UIViewRepresentable {
     let url: URL
+    var linkedPage: Binding<Int>? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
@@ -441,12 +469,52 @@ private struct TranslatedPreview: UIViewRepresentable {
         view.displayDirection = .vertical
         view.backgroundColor = .clear
         view.document = PDFDocument.opened(at: url)
+        context.coordinator.observe(view)
         return view
     }
 
     func updateUIView(_ view: PDFView, context: Context) {
         if view.document?.documentURL != url {
             view.document = PDFDocument.opened(at: url)
+        }
+        context.coordinator.linkedPage = linkedPage
+        if let linkedPage {
+            context.coordinator.show(page: linkedPage.wrappedValue, in: view)
+        }
+    }
+
+    final class Coordinator {
+        var linkedPage: Binding<Int>?
+        private var observer: NSObjectProtocol?
+        private var isFollowing = false
+
+        func observe(_ view: PDFView) {
+            observer = NotificationCenter.default.addObserver(
+                forName: .PDFViewPageChanged,
+                object: view,
+                queue: .main
+            ) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view, !self.isFollowing,
+                          let page = view.currentPage,
+                          let index = view.document?.index(for: page) else { return }
+                    self.linkedPage?.wrappedValue = index
+                }
+            }
+        }
+
+        func show(page index: Int, in view: PDFView) {
+            guard let document = view.document,
+                  index >= 0, index < document.pageCount,
+                  let page = document.page(at: index),
+                  view.currentPage != page else { return }
+            isFollowing = true
+            view.go(to: page)
+            DispatchQueue.main.async { self.isFollowing = false }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
         }
     }
 }

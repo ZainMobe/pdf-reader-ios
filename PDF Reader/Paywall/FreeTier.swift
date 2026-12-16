@@ -27,6 +27,34 @@ enum ProFeature: String, CaseIterable {
     }
 
     /// Singular form used when the daily allowance is exactly one.
+    var limitReachedMessage: String {
+        let allowance = dailyAllowance
+        switch self {
+        case .aiAction: return String(localized: "You've used today's \(allowance) free AI actions. Pro removes the limits.")
+        case .tool: return String(localized: "You've used today's \(allowance) free Pro tools. Pro removes the limits.")
+        case .editing: return String(localized: "You've used today's \(allowance) free editing actions. Pro removes the limits.")
+        case .signing: return String(localized: "You've used today's free signature. Pro removes the limits.")
+        }
+    }
+
+    var rewardOffer: String {
+        switch self {
+        case .aiAction: String(localized: "Watch a short ad for 1 more AI action")
+        case .tool: String(localized: "Watch a short ad for 1 more Pro tool")
+        case .editing: String(localized: "Watch a short ad for 1 more editing action")
+        case .signing: String(localized: "Watch a short ad for 1 more signature")
+        }
+    }
+
+    var rewardGranted: String {
+        switch self {
+        case .aiAction: String(localized: "You have 1 more AI action today. Try it again now.")
+        case .tool: String(localized: "You have 1 more Pro tool today. Try it again now.")
+        case .editing: String(localized: "You have 1 more editing action today. Try it again now.")
+        case .signing: String(localized: "You have 1 more signature today. Try it again now.")
+        }
+    }
+
     var singularName: String {
         switch self {
         case .aiAction: "AI action"
@@ -77,15 +105,13 @@ enum FreeTier {
     /// Text for the paywall after a block, e.g. "You've used today's 3 free AI actions."
     static var paywallMessage: String? {
         guard let feature = lastBlocked else { return nil }
-        let allowance = feature.dailyAllowance
-        let noun = allowance == 1 ? feature.singularName : feature.displayName
-        return "You've used today's \(allowance) free \(noun). Pro removes the limits."
+        return feature.limitReachedMessage
     }
 
     /// Label suffix for menu rows: "(2 free today)" or "(Pro)".
     static func suffix(for feature: ProFeature) -> String {
         let left = remaining(feature)
-        return left > 0 ? "(\(left) free today)" : "(Pro)"
+        return left > 0 ? String(localized: "(\(left) free today)") : "(Pro)"
     }
 
     private static func used(_ feature: ProFeature) -> Int {

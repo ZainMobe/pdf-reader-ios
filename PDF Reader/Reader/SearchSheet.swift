@@ -123,6 +123,7 @@ struct SearchSheet: View {
     }
 
     private func runSearch() {
+        isQueryFocused = false
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let pdf else {
             results = []

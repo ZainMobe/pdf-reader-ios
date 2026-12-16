@@ -125,6 +125,7 @@ struct RemovePasswordView: View {
                 .compatGlass(.rect(DesignSystem.Radius.medium))
             }
         }
+        .motion(DesignSystem.Motion.content, value: isWorking)
         .alert(
             "Couldn't remove the password",
             isPresented: Binding(

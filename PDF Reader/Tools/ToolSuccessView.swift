@@ -68,7 +68,8 @@ struct ToolSuccessView: View {
             // to fade up from zero opacity as well, and when that animation
             // was interrupted (the sheet swapping its content mid-transition)
             // the whole screen stayed half transparent with no file card.
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+            if DesignSystem.Motion.prefersReduced { checkmarkScale = 1.0 }
+            withMotion(.spring(response: 0.5, dampingFraction: 0.6)) {
                 checkmarkScale = 1.0
                 checkmarkOpacity = 1.0
             }
@@ -98,7 +99,7 @@ struct ToolSuccessView: View {
         HStack(spacing: DesignSystem.Spacing.m) {
             ZStack {
                 RoundedRectangle(cornerRadius: DesignSystem.Radius.small, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.15))
+                    .fill(Color.brand.opacity(0.15))
                 Image(systemName: "doc.fill")
                     .foregroundStyle(.tint)
                     .font(.title3)

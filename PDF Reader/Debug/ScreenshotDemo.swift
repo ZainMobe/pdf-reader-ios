@@ -26,7 +26,7 @@ final class ScreenshotDemo {
     enum Tab { case library, ai, add, tools, settings }
 
     enum ReaderAction: Equatable {
-        case summary, chat, extract, placeSignature, stampSignature, dismiss
+        case summary, chat, extract, translate, placeSignature, stampSignature, dismiss
         case goToPage(Int)
     }
 
@@ -41,6 +41,7 @@ final class ScreenshotDemo {
     private(set) var readerCommand: ReaderCommand?
     private(set) var libraryPopToken = 0
     private(set) var askDismissToken = 0
+    private(set) var paywallToken = 0
 
     @ObservationIgnored private(set) var chatQuestions: [String] = ScreenshotDemoScript.chatQuestions
     @ObservationIgnored private var documents: [ScreenshotDemoDocuments.Key: Document] = [:]
@@ -52,7 +53,6 @@ final class ScreenshotDemo {
         domain["hasSeenOnboarding"] = true
         domain["review.didPrompt"] = true
         domain["entitlements.isPro.cached"] = true
-        domain["settings.libraryViewMode"] = "grid"
         domain[AppSettings.cloudAIConsent] = true
         domain[AppSettings.aiProcessingMode] = AIProcessingMode.automatic.rawValue
         domain[AppSettings.highlightColor] = HighlightColor.yellow.rawValue
@@ -60,6 +60,7 @@ final class ScreenshotDemo {
         domain[AppSettings.defaultDisplayMode] = PDFDisplayMode.singlePageContinuous.rawValue
         domain[AppSettings.defaultDisplayDirection] = PDFDisplayDirection.vertical.rawValue
         UserDefaults.standard.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.set("grid", forKey: "settings.libraryViewMode")
         _ = storageDirectory
     }
 
@@ -177,6 +178,14 @@ final class ScreenshotDemo {
             open(.receipt, page: 0)
         case 10:
             select(.ai)
+        case 11:
+            select(.library)
+            await pause(0.6)
+            paywallToken += 1
+        case 12:
+            open(.lease, page: 0)
+            await pause(1.4)
+            reader(.lease, .translate)
         default:
             select(.library)
         }

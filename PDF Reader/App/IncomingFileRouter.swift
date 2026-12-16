@@ -194,6 +194,13 @@ final class IncomingFileRouter {
         withAnimation(.snappy) { banner = nil }
     }
 
+    func openDocument(_ id: UUID, source: AnalyticsSource) {
+        pageToOpen = nil
+        pendingOpenSource = source
+        documentToOpen = id
+        libraryRequestToken &+= 1
+    }
+
     /// Called by the banner's Open button.
     func performBannerAction() {
         guard let banner else { return }

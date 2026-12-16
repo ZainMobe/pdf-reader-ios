@@ -121,7 +121,7 @@ struct TextBoxSheet: View {
                                     .frame(width: 30, height: 30)
                                     .overlay {
                                         Circle()
-                                            .strokeBorder(Color.accentColor, lineWidth: color == option ? 3 : 0)
+                                            .strokeBorder(Color.brand, lineWidth: color == option ? 3 : 0)
                                             .padding(-5)
                                     }
                             }

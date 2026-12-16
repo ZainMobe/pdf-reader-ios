@@ -89,6 +89,7 @@ struct MergePDFsView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isWorking)
             .alert(
                 "Couldn't merge",
                 isPresented: Binding(

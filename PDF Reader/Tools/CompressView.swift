@@ -45,11 +45,12 @@ struct CompressView: View {
                 Section("Quality") {
                     ForEach(PDFOperations.CompressionQuality.allCases) { option in
                         Button {
-                            quality = option
+                            withMotion(DesignSystem.Motion.selection) { quality = option }
                         } label: {
                             HStack(spacing: DesignSystem.Spacing.m) {
                                 Image(systemName: quality == option ? "largecircle.fill.circle" : "circle")
                                     .foregroundStyle(.tint)
+                                    .contentTransition(.symbolEffect(.replace))
                                 VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
                                     Text(option.displayName)
                                         .foregroundStyle(.primary)
@@ -71,11 +72,12 @@ struct CompressView: View {
                     } else {
                         ForEach(documents) { doc in
                             Button {
-                                selectedDoc = doc
+                                withMotion(DesignSystem.Motion.selection) { selectedDoc = doc }
                             } label: {
                                 HStack {
                                     Image(systemName: selectedDoc?.id == doc.id ? "checkmark.circle.fill" : "circle")
                                         .foregroundStyle(.tint)
+                                        .contentTransition(.symbolEffect(.replace))
                                     VStack(alignment: .leading) {
                                         Text(doc.title)
                                             .foregroundStyle(.primary)
@@ -135,6 +137,7 @@ struct CompressView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isWorking)
             .alert(
                 "Couldn't compress",
                 isPresented: Binding(

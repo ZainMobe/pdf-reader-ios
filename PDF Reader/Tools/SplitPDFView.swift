@@ -82,7 +82,7 @@ struct SplitPDFView: View {
                         }
                         Spacer()
                         Button("Change") {
-                            withAnimation { selectedDoc = nil }
+                            withMotion(DesignSystem.Motion.layout) { selectedDoc = nil }
                         }
                         .font(.subheadline)
                         .disabled(isWorking)
@@ -149,6 +149,7 @@ struct SplitPDFView: View {
                 .compatGlass(.rect(DesignSystem.Radius.medium))
             }
         }
+        .motion(DesignSystem.Motion.content, value: isWorking)
         .alert(
             "Couldn't split",
             isPresented: Binding(
@@ -218,7 +219,7 @@ struct SplitPDFView: View {
         splitAfter = min(max(1, doc.pageCount / 2), lastPage - 1)
         rangeFrom = 1
         rangeTo = max(1, min(splitAfter, lastPage))
-        withAnimation { selectedDoc = doc }
+        withMotion(DesignSystem.Motion.layout) { selectedDoc = doc }
     }
 
     private func split() {

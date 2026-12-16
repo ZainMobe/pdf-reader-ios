@@ -12,12 +12,8 @@ struct FormFillSheet: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("Auto-Fill Form")
-                .navigationBarTitleDisplayMode(.inline)
+                .aiNavigationTitle(Text("Auto-Fill Form"))
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        AIBackendChip()
-                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { dismiss() }
                     }

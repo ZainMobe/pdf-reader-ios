@@ -11,22 +11,23 @@ struct CelebrationView: View {
 
     @State private var didAppear = false
     @State private var sealVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             backdrop
+                .ignoresSafeArea()
             sparkles
             content
         }
-        .ignoresSafeArea()
         .sensoryFeedback(.success, trigger: didAppear)
         .task {
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.6)) {
+            withMotion(.spring(response: 0.55, dampingFraction: 0.6)) {
                 didAppear = true
             }
             // Slight delay so the seal pops in after the gradient settles.
             try? await Task.sleep(for: .milliseconds(120))
-            withAnimation(.spring(response: 0.7, dampingFraction: 0.55)) {
+            withMotion(.spring(response: 0.7, dampingFraction: 0.55)) {
                 sealVisible = true
             }
         }
@@ -36,7 +37,7 @@ struct CelebrationView: View {
     private var backdrop: some View {
         LinearGradient(
             colors: [
-                Color.accentColor.opacity(0.35),
+                Color.brand.opacity(0.35),
                 Color.purple.opacity(0.35),
                 Color.pink.opacity(0.20),
             ],
@@ -66,7 +67,7 @@ struct CelebrationView: View {
                     .symbolEffect(
                         .pulse.byLayer,
                         options: .repeat(.continuous),
-                        isActive: didAppear
+                        isActive: didAppear && !reduceMotion
                     )
             }
         }
@@ -78,9 +79,9 @@ struct CelebrationView: View {
 
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(size: 120, weight: .bold))
-                .foregroundStyle(.white, Color.accentColor)
+                .foregroundStyle(.white, Color.brand)
                 .symbolEffect(.bounce, value: sealVisible)
-                .scaleEffect(sealVisible ? 1.0 : 0.4)
+                .scaleEffect(sealVisible || reduceMotion ? 1.0 : 0.4)
                 .opacity(sealVisible ? 1.0 : 0)
 
             VStack(spacing: DesignSystem.Spacing.s) {
@@ -94,7 +95,7 @@ struct CelebrationView: View {
             }
             .padding(.horizontal, DesignSystem.Spacing.l)
             .opacity(sealVisible ? 1.0 : 0)
-            .offset(y: sealVisible ? 0 : 20)
+            .offset(y: sealVisible || reduceMotion ? 0 : 20)
 
             Spacer()
 

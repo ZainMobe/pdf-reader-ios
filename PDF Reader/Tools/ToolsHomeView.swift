@@ -43,126 +43,197 @@ struct ToolsHomeView: View {
         }
     }
 
+    enum Tool: String, Identifiable, CaseIterable {
+        case scan, newBlank, imagesToPDF, fileToPDF
+        case pdfToWord, pdfToImages
+        case merge, split, compare, flatten
+        case compress, watermark, pageNumbers
+        case protect, removePassword
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .scan: "Scan to PDF"
+            case .newBlank: "New Blank PDF"
+            case .imagesToPDF: "Images to PDF"
+            case .fileToPDF: "File to PDF"
+            case .pdfToWord: "PDF to Word"
+            case .pdfToImages: "PDF to Images"
+            case .merge: "Merge PDFs"
+            case .split: "Split PDF"
+            case .compare: "Compare PDFs"
+            case .flatten: "Flatten PDF"
+            case .compress: "Compress PDF"
+            case .watermark: "Add Watermark"
+            case .pageNumbers: "Add Page Numbers"
+            case .protect: "Protect PDF"
+            case .removePassword: "Remove Password"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .scan: "Capture paper documents with OCR"
+            case .newBlank: "Create an empty document"
+            case .imagesToPDF: "Photos and screenshots into one PDF, with OCR"
+            case .fileToPDF: "Word, Excel, PowerPoint, Pages, text, web pages"
+            case .pdfToWord: "Editable .docx or plain text"
+            case .pdfToImages: "Export pages as JPEG or PNG"
+            case .merge: "Combine multiple PDFs into one"
+            case .split: "Break a PDF into two documents"
+            case .compare: "See what changed between two versions"
+            case .flatten: "Lock annotations and form fields into the page"
+            case .compress: "Reduce file size for sharing"
+            case .watermark: "Diagonal text across every page"
+            case .pageNumbers: "N / Total in the bottom-right"
+            case .protect: "Require a password to open, limit printing and copying"
+            case .removePassword: "Save an unlocked copy of a protected PDF"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .scan: "doc.viewfinder"
+            case .newBlank: "doc.badge.plus"
+            case .imagesToPDF: "photo.on.rectangle.angled"
+            case .fileToPDF: "doc.text.fill"
+            case .pdfToWord: "doc.richtext.fill"
+            case .pdfToImages: "photo.stack.fill"
+            case .merge: "doc.on.doc.fill"
+            case .split: "rectangle.split.2x1.fill"
+            case .compare: "rectangle.on.rectangle.angled"
+            case .flatten: "square.3.layers.3d.down.right"
+            case .compress: "arrow.down.right.and.arrow.up.left"
+            case .watermark: "drop.fill"
+            case .pageNumbers: "number"
+            case .protect: "lock.doc.fill"
+            case .removePassword: "lock.open.fill"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .scan: .blue
+            case .newBlank: .indigo
+            case .imagesToPDF: .pink
+            case .fileToPDF: .cyan
+            case .pdfToWord: .blue
+            case .pdfToImages: .purple
+            case .merge: .orange
+            case .split: .teal
+            case .compare: .indigo
+            case .flatten: .brown
+            case .compress: .green
+            case .watermark: .cyan
+            case .pageNumbers: .gray
+            case .protect: .red
+            case .removePassword: .orange
+            }
+        }
+
+        var isPro: Bool {
+            switch self {
+            case .scan, .newBlank, .imagesToPDF: false
+            default: true
+            }
+        }
+
+        var sheet: ToolSheet? {
+            switch self {
+            case .scan: nil
+            case .newBlank: .newBlank
+            case .imagesToPDF: .imagesToPDF
+            case .fileToPDF: .fileToPDF
+            case .pdfToWord: .pdfToWord
+            case .pdfToImages: .pdfToImages
+            case .merge: .merge
+            case .split: .split
+            case .compare: .compare
+            case .flatten: .flatten
+            case .compress: .compress
+            case .watermark: .watermark
+            case .pageNumbers: .pageNumbers
+            case .protect: .protect
+            case .removePassword: .removePassword
+            }
+        }
+    }
+
+    struct ToolGroup: Identifiable {
+        let title: LocalizedStringKey
+        let tools: [Tool]
+        var id: String { tools.map(\.rawValue).joined() }
+    }
+
+    @State private var searchText = ""
+
+    private var availableTools: [Tool] {
+        Tool.allCases.filter { $0 != .scan || VNDocumentCameraViewController.isSupported }
+    }
+
+    private var groups: [ToolGroup] {
+        let all: [(LocalizedStringKey, [Tool])] = [
+            ("Create", [.scan, .newBlank, .imagesToPDF, .fileToPDF]),
+            ("Convert", [.pdfToWord, .pdfToImages]),
+            ("Organize", [.merge, .split, .compare, .flatten]),
+            ("Enhance", [.compress, .watermark, .pageNumbers]),
+            ("Security", [.protect, .removePassword]),
+        ]
+        return all.compactMap { title, tools in
+            let visible = tools.filter(availableTools.contains)
+            return visible.isEmpty ? nil : ToolGroup(title: title, tools: visible)
+        }
+    }
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchResults: [Tool] {
+        let query = trimmedQuery
+        return availableTools.filter {
+            String(localized: String.LocalizationValue($0.title)).localizedStandardContains(query)
+                || String(localized: String.LocalizationValue($0.subtitle)).localizedStandardContains(query)
+                || $0.title.localizedStandardContains(query)
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                Section("Create") {
-                    if VNDocumentCameraViewController.isSupported {
-                        Button {
-                            AppAnalytics.toolOpened(.scan, source: .toolsTab)
-                            showingScanner = true
-                        } label: {
-                            row("Scan to PDF", systemImage: "doc.viewfinder", subtitle: "Capture paper documents with OCR")
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignSystem.Spacing.xl) {
+                    if trimmedQuery.isEmpty {
+                        if !entitlements.isPro {
+                            freeTierCard
+                                .transition(DesignSystem.Motion.dropTransition)
                         }
-                        .buttonStyle(.plain)
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+                                SectionHeader(group.title)
+                                toolGrid(group.tools)
+                            }
+                            .transition(.opacity)
+                        }
+                    } else if searchResults.isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                            .padding(.top, DesignSystem.Spacing.xxxl)
+                            .transition(DesignSystem.Motion.stateTransition)
+                    } else {
+                        toolGrid(searchResults)
+                            .transition(.opacity)
                     }
-                    Button {
-                        activeSheet = .newBlank
-                    } label: {
-                        row("New Blank PDF", systemImage: "doc.badge.plus", subtitle: "Create an empty document")
-                    }
-                    .buttonStyle(.plain)
                 }
-                Section("Convert") {
-                    Button {
-                        activeSheet = .imagesToPDF
-                    } label: {
-                        row("Images to PDF", systemImage: "photo.on.rectangle.angled", subtitle: "Photos and screenshots into one PDF, with OCR")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.fileToPDF)
-                    } label: {
-                        proRow("File to PDF", systemImage: "doc.text.below.ecg", subtitle: "Word, Excel, PowerPoint, Pages, text, web pages")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.pdfToImages)
-                    } label: {
-                        proRow("PDF to Images", systemImage: "photo.stack", subtitle: "Export pages as JPEG or PNG")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.pdfToWord)
-                    } label: {
-                        proRow("PDF to Word", systemImage: "doc.richtext", subtitle: "Editable .docx or plain text")
-                    }
-                    .buttonStyle(.plain)
-                }
-                Section("Organize") {
-                    Button {
-                        gated(.merge)
-                    } label: {
-                        proRow("Merge PDFs", systemImage: "doc.on.doc", subtitle: "Combine multiple PDFs into one")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.split)
-                    } label: {
-                        proRow("Split PDF", systemImage: "rectangle.split.2x1", subtitle: "Break a PDF into two documents")
-                    }
-                    .buttonStyle(.plain)
-                }
-                Section("Review") {
-                    Button {
-                        gated(.compare)
-                    } label: {
-                        proRow("Compare PDFs", systemImage: "doc.on.doc.fill", subtitle: "See what changed between two versions")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.flatten)
-                    } label: {
-                        proRow("Flatten PDF", systemImage: "square.3.layers.3d.down.right", subtitle: "Lock annotations and form fields into the page")
-                    }
-                    .buttonStyle(.plain)
-                }
-                Section("Stamp") {
-                    Button {
-                        gated(.watermark)
-                    } label: {
-                        proRow("Add Watermark", systemImage: "drop", subtitle: "Diagonal text across every page")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.pageNumbers)
-                    } label: {
-                        proRow("Add Page Numbers", systemImage: "number", subtitle: "N / Total in the bottom-right")
-                    }
-                    .buttonStyle(.plain)
-                }
-                Section("Security") {
-                    Button {
-                        gated(.protect)
-                    } label: {
-                        proRow(
-                            "Protect PDF",
-                            systemImage: "lock.doc",
-                            subtitle: "Require a password to open, limit printing and copying"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        gated(.removePassword)
-                    } label: {
-                        proRow(
-                            "Remove Password",
-                            systemImage: "lock.open",
-                            subtitle: "Save an unlocked copy of a protected PDF"
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                Section("Optimize") {
-                    Button {
-                        gated(.compress)
-                    } label: {
-                        proRow("Compress PDF", systemImage: "arrow.down.right.and.arrow.up.left", subtitle: "Reduce file size for sharing")
-                    }
-                    .buttonStyle(.plain)
-                }
+                .motion(DesignSystem.Motion.layout, value: trimmedQuery)
+                .motion(DesignSystem.Motion.layout, value: entitlements.isPro)
+                .padding(.horizontal, DesignSystem.Spacing.l)
+                .padding(.top, DesignSystem.Spacing.s)
+                .padding(.bottom, DesignSystem.Spacing.xxl)
             }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("Tools")
+            .searchable(text: $searchText, prompt: "Search tools")
+            .searchReturnKeyDismissesKeyboard()
             .trackScreen(.tools)
             .onChange(of: activeSheet) { _, sheet in
                 guard let sheet else { return }
@@ -178,8 +249,10 @@ struct ToolsHomeView: View {
                     .padding(.vertical, DesignSystem.Spacing.m)
                     .compatGlass(.capsule)
                     .padding(.bottom, DesignSystem.Spacing.xl)
+                    .transition(DesignSystem.Motion.riseTransition)
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isProcessingScan)
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .newBlank: NewBlankPDFView()
@@ -218,33 +291,82 @@ struct ToolsHomeView: View {
         }
     }
 
-    private func row(_ title: String, systemImage: String, subtitle: String) -> some View {
-        HStack(spacing: DesignSystem.Spacing.m) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: DesignSystem.Spacing.xs) {
-                Text(title).foregroundStyle(.primary)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+    private func toolGrid(_ tools: [Tool]) -> some View {
+        BalancedGrid(items: tools) { tool, isWide in
+            Button {
+                open(tool)
+            } label: {
+                FeatureTile(
+                    title: LocalizedStringKey(tool.title),
+                    subtitle: LocalizedStringKey(tool.subtitle),
+                    systemImage: tool.systemImage,
+                    tint: tool.tint,
+                    badge: badge(for: tool),
+                    isWide: isWide
+                )
             }
-            Spacer()
+            .buttonStyle(.pressable)
+            .transition(DesignSystem.Motion.itemTransition)
         }
     }
 
-    @ViewBuilder
-    private func proRow(_ title: String, systemImage: String, subtitle: String) -> some View {
-        if entitlements.isPro {
-            row(title, systemImage: systemImage, subtitle: subtitle)
+    private func badge(for tool: Tool) -> FeatureTile.Badge? {
+        guard tool.isPro, !entitlements.isPro else { return nil }
+        let _ = entitlements.usageVersion
+        return FreeTier.remaining(.tool) > 0 ? .pro : .locked
+    }
+
+    private var freeTierCard: some View {
+        let _ = entitlements.usageVersion
+        let left = FreeTier.remaining(.tool)
+        return Button {
+            Haptics.impact(.light)
+            showingPaywall = true
+        } label: {
+            HStack(spacing: DesignSystem.Spacing.m) {
+                IconTile(systemImage: "crown.fill", tint: .orange, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(left > 0 ? "\(left) free Pro tool uses left today" : "Daily free uses used up")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .numericTransition()
+                    Text("Go Pro for unlimited tools, AI and signing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text("Upgrade")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, DesignSystem.Spacing.m)
+                    .padding(.vertical, 7)
+                    .background(Color.brandFill, in: Capsule())
+            }
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.brand.opacity(0.25), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.pressable)
+        .motion(DesignSystem.Motion.content, value: left)
+    }
+
+    private func open(_ tool: Tool) {
+        Haptics.impact(.light)
+        guard let sheet = tool.sheet else {
+            AppAnalytics.toolOpened(.scan, source: .toolsTab)
+            showingScanner = true
+            return
+        }
+        if tool.isPro {
+            gated(sheet)
         } else {
-            let _ = entitlements.usageVersion
-            row("\(title) \(FreeTier.suffix(for: .tool))", systemImage: systemImage, subtitle: subtitle)
+            activeSheet = sheet
         }
     }
 
-    /// Opens a Pro tool sheet if the user may use it. The free-tier use is
-    /// recorded by `ToolSuccessView` once the tool actually produces output,
-    /// so opening a sheet and cancelling costs nothing.
     private func gated(_ sheet: ToolSheet) {
         if entitlements.canUse(.tool) {
             activeSheet = sheet
@@ -262,8 +384,9 @@ struct ToolsHomeView: View {
                 defer { isProcessingScan = false }
                 let started = Date()
                 do {
-                    try await ScanToPDF.createDocument(from: images, in: modelContext)
+                    let scanned = try await ScanToPDF.createDocument(from: images, in: modelContext)
                     ScanAnalytics.completed(pages: images.count, source: .toolsTab, startedAt: started, context: modelContext)
+                    IncomingFileRouter.shared.openDocument(scanned.id, source: .toolsTab)
                 } catch {
                     ScanAnalytics.failed(error, source: .toolsTab)
                     scanError = error.localizedDescription

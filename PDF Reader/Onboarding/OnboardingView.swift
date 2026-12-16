@@ -17,6 +17,7 @@ struct OnboardingView: View {
     @State private var startedAt = Date()
     @State private var furthestPage: OnboardingPage = .hero
     @State private var didFinish = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -66,12 +67,13 @@ struct OnboardingView: View {
                         .compatGlass(.capsule, interactive: true)
                 }
                 .foregroundStyle(.white.opacity(0.9))
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .buttonStyle(.pressable)
+                .transition(DesignSystem.Motion.transition(.opacity.combined(with: .scale(scale: 0.9))))
             }
         }
         .frame(height: 44)
         .padding(.top, DesignSystem.Spacing.m)
-        .animation(.easeInOut(duration: 0.25), value: page)
+        .motion(DesignSystem.Motion.gentle, value: page)
     }
 
     // MARK: - Page content
@@ -98,7 +100,8 @@ struct OnboardingView: View {
     }
 
     private var slideTransition: AnyTransition {
-        .asymmetric(
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
             insertion: .move(edge: goingForward ? .trailing : .leading).combined(with: .opacity),
             removal: .move(edge: goingForward ? .leading : .trailing).combined(with: .opacity)
         )
@@ -136,7 +139,7 @@ struct OnboardingView: View {
                 Capsule()
                     .fill(p == page ? Color.white : Color.white.opacity(0.3))
                     .frame(width: p == page ? 26 : 8, height: 8)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.7), value: page)
+                    .motion(.spring(response: 0.45, dampingFraction: 0.7), value: page)
             }
         }
     }
@@ -148,11 +151,14 @@ struct OnboardingView: View {
             HStack(spacing: DesignSystem.Spacing.s) {
                 Text(page == .final ? "Get Started" : "Continue")
                     .font(.headline)
+                    .contentTransition(.opacity)
                 if page != .final {
                     Image(systemName: "arrow.right")
                         .font(.subheadline.weight(.semibold))
+                        .transition(DesignSystem.Motion.transition(.move(edge: .trailing).combined(with: .opacity)))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: page == .final)
             .foregroundStyle(.black)
             .frame(maxWidth: .infinity)
             .padding(.vertical, DesignSystem.Spacing.m + 2)
@@ -162,7 +168,7 @@ struct OnboardingView: View {
                     .shadow(color: Color.white.opacity(0.35), radius: 18, y: 0)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     // MARK: - Navigation
@@ -171,7 +177,7 @@ struct OnboardingView: View {
         Haptics.impact(.light)
         if let next = page.next {
             goingForward = true
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) {
+            withMotion(.spring(response: 0.55, dampingFraction: 0.85)) {
                 page = next
                 pageNonce &+= 1
             }
@@ -184,7 +190,7 @@ struct OnboardingView: View {
         guard let previous = page.previous else { return }
         Haptics.impact(.light)
         goingForward = false
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) {
+        withMotion(.spring(response: 0.55, dampingFraction: 0.85)) {
             page = previous
             pageNonce &+= 1
         }
@@ -237,9 +243,10 @@ enum OnboardingPage: Int, CaseIterable, Identifiable {
 /// TimelineView so the motion runs independently of any other animation.
 struct OnboardingBackground: View {
     let page: OnboardingPage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             MeshGradient(
                 width: 3,

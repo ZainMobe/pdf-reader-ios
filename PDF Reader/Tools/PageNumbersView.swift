@@ -45,11 +45,12 @@ struct PageNumbersView: View {
                     } else {
                         ForEach(documents) { doc in
                             Button {
-                                selectedDoc = doc
+                                withMotion(DesignSystem.Motion.selection) { selectedDoc = doc }
                             } label: {
                                 HStack {
                                     Image(systemName: selectedDoc?.id == doc.id ? "checkmark.circle.fill" : "circle")
                                         .foregroundStyle(.tint)
+                                        .contentTransition(.symbolEffect(.replace))
                                     Text(doc.title)
                                         .foregroundStyle(.primary)
                                     Spacer()
@@ -88,6 +89,7 @@ struct PageNumbersView: View {
                     .compatGlass(.rect(DesignSystem.Radius.medium))
                 }
             }
+            .motion(DesignSystem.Motion.content, value: isWorking)
             .alert(
                 "Couldn't add page numbers",
                 isPresented: Binding(

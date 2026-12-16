@@ -13,6 +13,8 @@ import SwiftData
 struct AIAssistantView: View {
     private let entitlements = EntitlementStore.shared
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @AppStorage(AppSettings.cloudAIConsent) private var cloudConsent = false
     @AppStorage(AppSettings.aiProcessingMode) private var processingModeRaw = AIProcessingMode.automatic.rawValue
 
@@ -34,6 +36,8 @@ struct AIAssistantView: View {
     var body: some View {
         NavigationStack {
             content
+                .motion(DesignSystem.Motion.content, value: cloudConsent)
+                .motion(DesignSystem.Motion.content, value: processingModeRaw)
                 .navigationTitle("AI")
                 .navigationBarTitleDisplayMode(.large)
                 .sheet(isPresented: $showingPaywall) {
@@ -81,8 +85,10 @@ struct AIAssistantView: View {
         switch AIEngine.availability() {
         case .ready:
             hub
+                .transition(.opacity)
         case .needsCloudConsent:
             CloudAIConsentView(onAllow: {})
+                .transition(.opacity)
         case .onDeviceUnavailable(.deviceNotEligible), .onDeviceUnavailable(.osTooOld), .unavailable:
             unavailable(
                 "AI features need Apple Intelligence, which isn't supported on this device.",
@@ -111,26 +117,30 @@ struct AIAssistantView: View {
     private var hub: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DesignSystem.Spacing.xl) {
-                hero
-                askLibraryCard
+                VStack(spacing: DesignSystem.Spacing.m) {
+                    askLibraryCard
+                    hero
+                }
                 actionsGrid
                 if !recents.isEmpty {
                     recentSection
+                        .transition(DesignSystem.Motion.itemTransition)
                 }
                 if !entitlements.isPro {
                     upsellCTA
+                        .transition(DesignSystem.Motion.riseTransition)
                 }
             }
             .padding(DesignSystem.Spacing.l)
-            // Clear the floating Add FAB area at the bottom of the tab.
-            .padding(.bottom, 100)
+            .motion(DesignSystem.Motion.layout, value: entitlements.isPro)
+            .motion(DesignSystem.Motion.layout, value: recents.isEmpty)
         }
         .background(backgroundGradient.ignoresSafeArea())
     }
 
     private var backgroundGradient: some View {
         LinearGradient(
-            colors: [Color.accentColor.opacity(0.14), .clear],
+            colors: [Color.brand.opacity(0.14), .clear],
             startPoint: .top,
             endPoint: .center
         )
@@ -138,35 +148,29 @@ struct AIAssistantView: View {
 
     private var hero: some View {
         HStack(spacing: DesignSystem.Spacing.m) {
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.accentColor.opacity(0.42), Color.accentColor.opacity(0.05)],
-                            center: .center,
-                            startRadius: 4,
-                            endRadius: 44
-                        )
-                    )
-                    .frame(width: 68, height: 68)
-                Image(systemName: "sparkles")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .symbolEffect(.pulse, options: .repeat(.continuous))
-            }
+            IconTile(
+                systemImage: AIEngine.availability().backend == .cloud ? "cloud.fill" : "lock.shield.fill",
+                tint: AIEngine.availability().backend == .cloud ? .brand : .green,
+                size: 36
+            )
+            .contentTransition(.symbolEffect(.replace))
             VStack(alignment: .leading, spacing: 2) {
                 Text(AIEngine.availability().backend == .cloud ? "Cloud AI" : "On-device, private")
-                    .font(.title3.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
+                    .contentTransition(.opacity)
                 Text(AIEngine.statusLine)
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: 0)
         }
+        .padding(DesignSystem.Spacing.m)
+        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.7), in: RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
-    /// Entry point for cross-document search and answers.
     private var askLibraryCard: some View {
         Button {
             AppAnalytics.log(.aiActionTapped, [.aiAction: AnalyticsAIAction.askLibrary.rawValue, .source: AnalyticsSource.aiTab.rawValue])
@@ -176,78 +180,74 @@ struct AIAssistantView: View {
                 showingPaywall = true
             }
         } label: {
-            HStack(spacing: DesignSystem.Spacing.m) {
-                Image(systemName: "sparkle.magnifyingglass")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entitlements.isPro ? "Ask your Library" : "Ask your Library (Pro)")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Search across every PDF and get an answer with citations.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(DesignSystem.Spacing.l)
-            .background(
-                RoundedRectangle(cornerRadius: DesignSystem.Radius.medium, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground))
+            HeroActionCard(
+                title: entitlements.isPro ? "Ask your Library" : "Ask your Library (Pro)",
+                subtitle: "Search across every PDF and get an answer with citations.",
+                systemImage: "sparkle.magnifyingglass"
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private var actionsGrid: some View {
-        VStack(alignment: .leading, spacing: DesignSystem.Spacing.s) {
-            sectionHeader("What would you like to do?")
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: DesignSystem.Spacing.m),
-                    GridItem(.flexible(), spacing: DesignSystem.Spacing.m)
-                ],
-                spacing: DesignSystem.Spacing.m
-            ) {
-                let _ = entitlements.usageVersion
-                ForEach(AIAction.allCases) { action in
-                    Button {
-                        tap(action: action)
-                    } label: {
-                        AIActionCard(action: action, locked: !entitlements.isPro && FreeTier.remaining(.aiAction) == 0)
+        VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+            SectionHeader("What would you like to do?")
+            let _ = entitlements.usageVersion
+            let locked = !entitlements.isPro && FreeTier.remaining(.aiAction) == 0
+            if horizontalSizeClass == .regular {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: DesignSystem.Spacing.m) {
+                        ForEach(AIAction.allCases) { action in
+                            actionTile(action, locked: locked, isWide: false)
+                                .containerRelativeFrame(.horizontal, count: 9, span: 2, spacing: DesignSystem.Spacing.m)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.viewAligned)
+                .scrollClipDisabled()
+            } else {
+                BalancedGrid(items: AIAction.allCases) { action, isWide in
+                    actionTile(action, locked: locked, isWide: isWide)
                 }
             }
         }
     }
 
+    private func actionTile(_ action: AIAction, locked: Bool, isWide: Bool) -> some View {
+        Button {
+            tap(action: action)
+        } label: {
+            FeatureTile(
+                title: LocalizedStringKey(action.title),
+                subtitle: LocalizedStringKey(action.subtitle),
+                systemImage: action.icon,
+                tint: action.tint,
+                badge: locked ? .locked : nil,
+                isWide: isWide
+            )
+        }
+        .buttonStyle(.pressable)
+    }
+
     private var recentSection: some View {
-        VStack(alignment: .leading, spacing: DesignSystem.Spacing.s) {
-            HStack(alignment: .firstTextBaseline) {
-                sectionHeader("Recent PDFs")
-                Spacer()
-                Text("Tap to pick an action")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
+        VStack(alignment: .leading, spacing: DesignSystem.Spacing.m) {
+            SectionHeader("Start from a PDF")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: DesignSystem.Spacing.m) {
+                HStack(alignment: .top, spacing: DesignSystem.Spacing.m) {
                     ForEach(Array(recents.prefix(12))) { doc in
                         Button {
                             tap(document: doc)
                         } label: {
                             RecentDocumentTile(document: doc)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
+                        .transition(DesignSystem.Motion.itemTransition)
                     }
                 }
             }
+            .scrollClipDisabled()
         }
     }
 
@@ -268,20 +268,13 @@ struct AIAssistantView: View {
         }
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .textCase(.uppercase)
-            .tracking(0.4)
-    }
-
     private func unavailable(_ message: String, systemImage: String) -> some View {
         ContentUnavailableView(
             "AI Unavailable",
             systemImage: systemImage,
             description: Text(message)
         )
+        .transition(DesignSystem.Motion.stateTransition)
     }
 
     // MARK: - Routing
@@ -382,7 +375,7 @@ enum AIAction: String, Identifiable, CaseIterable {
         switch self {
         case .summarize: "TL;DR in seconds"
         case .chat: "Ask anything about it"
-        case .translate: "11 languages"
+        case .translate: "15 languages"
         case .extract: "Dates, amounts, names"
         case .autoFill: "Smart form completion"
         }
@@ -416,55 +409,6 @@ private struct PendingLaunch: Identifiable {
 }
 
 // MARK: - Action card
-
-private struct AIActionCard: View {
-    let action: AIAction
-    let locked: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignSystem.Spacing.s) {
-            iconBadge
-            VStack(alignment: .leading, spacing: 2) {
-                Text(action.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                Text(action.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-        .padding(DesignSystem.Spacing.m)
-        .contentShape(Rectangle())
-        .compatGlass(.rect(DesignSystem.Radius.medium), interactive: true)
-    }
-
-    private var iconBadge: some View {
-        ZStack(alignment: .topTrailing) {
-            ZStack {
-                Circle()
-                    .fill(action.tint.opacity(0.18))
-                    .frame(width: 44, height: 44)
-                Image(systemName: action.icon)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(action.tint)
-            }
-            if locked {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(5)
-                    .background(Circle().fill(.tint))
-                    .offset(x: 4, y: -4)
-            }
-        }
-    }
-}
-
-// MARK: - Recent tile
 
 private struct RecentDocumentTile: View {
     let document: Document
@@ -518,6 +462,7 @@ private struct DocumentPickerSheet: View {
                     )
                 } else if filtered.isEmpty {
                     ContentUnavailableView.search(text: searchText)
+                        .transition(DesignSystem.Motion.stateTransition)
                 } else {
                     List {
                         ForEach(filtered) { doc in
@@ -532,26 +477,18 @@ private struct DocumentPickerSheet: View {
                         }
                     }
                     .listStyle(.plain)
+                    .transition(.opacity)
                 }
             }
+            .motion(DesignSystem.Motion.layout, value: searchText)
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search documents"
             )
-            .navigationTitle(action.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .searchReturnKeyDismissesKeyboard()
+            .aiNavigationTitle(Text(LocalizedStringKey(action.title)), subtitle: Text("Pick a PDF"))
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 4) {
-                        Image(systemName: action.icon)
-                            .imageScale(.small)
-                            .foregroundStyle(action.tint)
-                        Text("Pick a PDF")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.caption.weight(.medium))
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Cancel") { dismiss() }
                 }
@@ -606,23 +543,21 @@ private struct ActionPickerSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignSystem.Spacing.l) {
                     documentHeader
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: DesignSystem.Spacing.m),
-                            GridItem(.flexible(), spacing: DesignSystem.Spacing.m)
-                        ],
-                        spacing: DesignSystem.Spacing.m
-                    ) {
-                        ForEach(AIAction.allCases) { action in
-                            Button {
-                                Haptics.impact(.light)
-                                onPick(action)
-                                dismiss()
-                            } label: {
-                                AIActionCard(action: action, locked: false)
-                            }
-                            .buttonStyle(.plain)
+                    BalancedGrid(items: AIAction.allCases) { action, isWide in
+                        Button {
+                            Haptics.impact(.light)
+                            onPick(action)
+                            dismiss()
+                        } label: {
+                            FeatureTile(
+                                title: LocalizedStringKey(action.title),
+                                subtitle: LocalizedStringKey(action.subtitle),
+                                systemImage: action.icon,
+                                tint: action.tint,
+                                isWide: isWide
+                            )
                         }
+                        .buttonStyle(.pressable)
                     }
                 }
                 .padding(DesignSystem.Spacing.l)
